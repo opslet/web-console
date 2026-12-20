@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
+
+import { markRaw } from "vue";
+import { NodeConnection, type NodeInfo } from "../client/nodeConnection.ts";
+import {
+  batchTransferAborters,
+  connectingPromises,
+  connections,
+  ensureRuntime,
+  isWindowsOs,
+  nodes,
+  persist,
+  resolveTokenStorageMode,
+  runtimes,
+  transferAborters,
+} from "./nodeState.ts";
+import { requestTokenPrompt } from "./uiStore.ts";
+
+export async function connectNode(id: string): Promise<NodeInfo> {
+  const node = nodes.value.find((n) => n.id === id);
+  if (!node) throw new Error("node not found");
+  const rt = ensureRuntime(id);
+
+  let conn = connections.get(id);
+  if (conn && conn.status === "connected" && rt.info) {
+    return rt.info;
+  }
+  const inflight = connectingPromises.get(id);
+  if (inflight) {
+    return inflight;
+  }
+  if (conn) {
+    conn.disconnect();
+    connections.delete(id);
+  }
+  if (!node.token) {
+    rt.status = "error";
+    rt.error = "请先在节点配置中填写预共享 Token";
+    throw new Error(rt.error);
+  }
+
+  rt.error = undefined;
+  conn = markRaw(
+    new NodeConnection(
+      node.endpoint,
+      node.token,
+      node.preferTransport,
+      {
+        onStatusChange(status, detail) {
+          if (connections.get(id) !== conn) return;
+          rt.status = status;
+          rt.activeTransport = conn?.activeTransport;
+          if (status === "error") {
+            rt.error = detail;
+          } else if (status === "connected") {
+            rt.error = undefined;
+            rt.lastSeenAt = Date.now();
+          } else if (status === "connecting") {
+            rt.error = detail;
+          } else if (status === "disconnected" && detail) {
+            rt.error = detail;
+          }
+        },
+        onInfoUpdate(info) {
+          if (connections.get(id) !== conn) return;
+          const prevOs = rt.info?.os;
+          rt.info = info;
+          rt.lastSeenAt = Date.now();
+          if (!isWindowsOs(prevOs) && isWindowsOs(info.os)) {
+            rt.autoTrackPwd = false;
+          }
+        },
+        onRttUpdate(rttMs) {
+          if (connections.get(id) !== conn) return;
+          rt.rttMs = rttMs;
+          rt.lastSeenAt = Date.now();
+        },
+      },
+      15000,
+      node.preferTransport === "mqtt"
+        ? {
+            nodeId: node.mqttNodeId ?? "",
+            prefix: node.mqttPrefix || "opslet",
+            username: node.mqttUsername || undefined,
+            password: node.mqttPassword || undefined,
+          }
+        : undefined,
+    ),
+  );
+  connections.set(id, conn);
+
+  const activeConn = conn;
+  const t0 = Date.now();
+  let promise!: Promise<NodeInfo>;
+  promise = (async (): Promise<NodeInfo> => {
+    try {
+      const info = await activeConn.connect();
+      if (connections.get(id) !== activeConn) {
+        activeConn.disconnect();
+        return info;
+      }
+      rt.activeTransport = activeConn.activeTransport;
+      rt.rttMs = Math.max(0, Date.now() - t0);
+      if (!rt.cwdInitialized) {
+        if (info.cwd) {
+          rt.cwd = info.cwd;
+        }
+        rt.cwdInitialized = true;
+      }
+      return info;
+    } catch (err) {
+      if (connections.get(id) === activeConn) {
+        rt.error = (err as Error).message;
+        rt.status = "error";
+      }
+      throw err;
+    } finally {
+      if (connectingPromises.get(id) === promise) {
+        connectingPromises.delete(id);
+      }
+    }
+  })();
+
+  connectingPromises.set(id, promise);
+  return promise;
+}
+
+export async function connectNodeInteractive(id: string): Promise<NodeInfo | null> {
+  const node = nodes.value.find((n) => n.id === id);
+  if (!node) return null;
+  const needToken = !node.token;
+  const showMqttPassword =
+    node.preferTransport === "mqtt" && Boolean(node.mqttUsername) && !node.mqttPassword;
+  if (needToken || showMqttPassword) {
+    const prompted = await requestTokenPrompt({
+      nodeName: node.name,
+      endpoint: node.endpoint,
+      needToken,
+      showMqttPassword,
+      mqttUsername: node.mqttUsername,
+      defaultStorageMode: resolveTokenStorageMode(node),
+    });
+    if (!prompted) return null;
+    // Re-check node still exists after awaiting modal
+    const current = nodes.value.find((n) => n.id === id);
+    if (!current) return null;
+    if (needToken && prompted.token) {
+      current.token = prompted.token;
+    }
+    if (showMqttPassword && prompted.mqttPassword) {
+      current.mqttPassword = prompted.mqttPassword;
+    }
+    current.tokenStorage = prompted.storageMode;
+    current.rememberToken = prompted.storageMode === "local";
+    persist();
+  }
+  return connectNode(id);
+}
+
+export function disconnectNode(id: string): void {
+  connectingPromises.delete(id);
+  for (const [transferId, entry] of [...transferAborters]) {
+    if (entry.nodeId === id) {
+      entry.controller.abort();
+      transferAborters.delete(transferId);
+    }
+  }
+  for (const [batchId, map] of [...batchTransferAborters]) {
+    const ac = map.get(id);
+    if (ac) {
+      ac.abort();
+      map.delete(id);
+      if (map.size === 0) {
+        batchTransferAborters.delete(batchId);
+      }
+    }
+  }
+  const conn = connections.get(id);
+  if (conn) {
+    connections.delete(id);
+    conn.disconnect();
+  }
+  const rt = runtimes[id];
+  if (rt) {
+    rt.status = "disconnected";
+    rt.activeTransport = undefined;
+    rt.rttMs = undefined;
+    rt.error = undefined;
+  }
+}
+
+export async function connectAllNodes(): Promise<void> {
+  await Promise.allSettled(nodes.value.map((n) => connectNode(n.id)));
+}
+
+export function disconnectAllNodes(): void {
+  for (const n of nodes.value) {
+    disconnectNode(n.id);
+  }
+}
+
+export async function refreshNodeInfo(id: string): Promise<void> {
+  const conn = connections.get(id);
+  const rt = ensureRuntime(id);
+  if (!conn || conn.status !== "connected") {
+    await connectNode(id);
+    return;
+  }
+  const t0 = Date.now();
+  try {
+    const info = await conn.fetchInfo();
+    const prevOs = rt.info?.os;
+    rt.rttMs = Math.max(0, Date.now() - t0);
+    rt.info = info;
+    if (!isWindowsOs(prevOs) && isWindowsOs(info.os)) {
+      rt.autoTrackPwd = false;
+    }
+    rt.error = undefined;
+  } catch (err) {
+    rt.error = (err as Error).message;
+    throw err;
+  }
+}
+
+export async function refreshAllOnlineNodes(): Promise<void> {
+  const onlineIds = nodes.value
+    .filter((n) => runtimes[n.id]?.status === "connected")
+    .map((n) => n.id);
+  await Promise.allSettled(onlineIds.map((id) => refreshNodeInfo(id)));
+}
+
+export async function pingNode(id: string): Promise<void> {
+  const conn = connections.get(id);
+  if (!conn || conn.status !== "connected") return;
+  await conn.ping();
+}

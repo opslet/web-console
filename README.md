@@ -1,0 +1,77 @@
+# web-console
+
+English | [简体中文](README.zh-CN.md)
+
+Single-file multi-node Web Console for `opslet`, built with Vue 3 + TypeScript + Vite. All assets are bundled inline into a single standalone HTML file (`dist/opslet-console.html`), allowing you to manage multiple direct-connected `opslet` agents directly from a browser without a backend server, or connect to `mqtt`-mode agents via an MQTT broker's WebSocket port (`ws://`/`wss://`).
+
+## Key Features
+
+- **Single-file deployment & local execution**: Wire protocol codec, `HMAC-SHA256` / `HKDF` authentication, and streaming SHA-256 are implemented in pure TypeScript without depending on `window.crypto.subtle`, so it can be opened directly via `file://` or served over plaintext `http://` on an intranet.
+- **Multi-node management & config import/export**: Supports node grouping, search/filtering, RTT latency badges (`<80ms` / `<250ms` / `>=250ms`), light/dark theme switching, and `opslet-nodes.json` export/import (**merge** and **replace** modes, up to `500` nodes, sanitized by default to omit tokens and MQTT passwords).
+- **Three functional panels**:
+  - **Command Terminal**: Editable `CWD` with automatic `cd` tracking, environment variables, single-line (`Enter`, `100`-entry history) and multi-line script execution (`Ctrl+Enter` / `Cmd+Enter`), interactive `stdin`, process-tree termination, and parallel multi-node batch execution. The UI renders the latest `512 KiB` of output while keeping full logs in memory (`16 MiB` per entry, `64 MiB` global cap) for `.log` download.
+  - **File Transfer**: Drag-and-drop or file-picker upload (relative paths automatically join with `cwd`, optional `mode` and overwrite toggle) and streaming download by remote path. HTTP, WS, and MQTT channels all support per-chunk SHA-256 verification and resumable transfer after disconnects (HTTP upload uses `/v1/file/upload` chunked commits; HTTP download automatically switches to `Range` chunked fetches on `413`). Browsers supporting the File System Access API stream large downloads directly to disk; unsupported browsers fall back to in-memory buffering (`256 MiB` per-file cap).
+  - **Node Overview**: Displays node metadata, active transport channel, RTT, capability tags (`caps`), and runtime limits (`limits`), with latency probing and node info refresh.
+
+## Requirements
+
+- Node.js `>= 20` (running `npm test` requires native TypeScript support in Node.js `>= 22.18` / `>= 23.6`; `22.6–22.17` requires `--experimental-strip-types`)
+- `npm`
+
+## Development, Testing, and Build
+
+```bash
+npm install
+npm run dev         # Start Vite dev server
+npm run typecheck   # Run vue-tsc --noEmit type checking
+npm test            # Run built-in TypeScript unit tests
+npm run build       # Build single-file bundle -> dist/opslet-console.html
+```
+
+## Quick Start
+
+1. Run `npm run build` to generate `dist/opslet-console.html` (or run `npm run dev` for development mode).
+2. Open `dist/opslet-console.html` directly in your browser.
+3. Add a node in the left sidebar and enter the agent address (e.g., `http://127.0.0.1:8380`; bare `host:port` auto-completes the scheme) and token. For MQTT agents, select `mqtt` as the transport preference and fill in the broker's `ws://`/`wss://` URL (e.g., `ws://127.0.0.1:9001/mqtt`), target `node_id`, and optional prefix/username/password.
+4. Click connect to manage the node across the **Command Terminal**, **File Transfer**, and **Node Overview** panels.
+
+## Connection & Reconnect Behavior
+
+- **Adaptive protocol (`auto`)**: Attempts WebSocket first (connect timeout `min(timeoutMs, 8s)`, in-band 2-step auth handshake timeout `min(timeoutMs, 5s)`) and falls back to HTTP `POST /v1/rpc` on non-auth errors. You can also pin `ws`, `http`, or `mqtt` explicitly.
+- **Heartbeat & reconnect**: Connected nodes send `sys.ping` every `25s` (timeout `8s`). On unintended disconnects or `2` consecutive heartbeat failures, the WS channel automatically reconnects up to `8` times with exponential backoff (`1s..30s`); auth failures (`4401` / `UNAUTHORIZED`) stop reconnecting immediately and mark the node `error`. HTTP channels mark `error` after `2` consecutive heartbeat failures (no auto-reconnect).
+- **MQTT connection & self-healing**: Built-in MQTT 3.1.1 over WebSocket stack generates a unique `ctrl_id` and performs the 2-step auth handshake; upon receiving a signature-verified `AUTH_RESET` at runtime, pending streams are aborted and re-handshaken automatically. Editing a connected node's address, token, or transport preference automatically disconnects the existing session.
+
+## Operational Notes
+
+- **Direct connection & MQTT broker (WebSocket) only**: Connects directly to an agent's forward HTTP/WS listener or via an MQTT broker's WebSocket port (e.g., Mosquitto `listener 9001` with `protocol websockets`, default path `/mqtt`) to reach `mqtt`-mode agents; reverse `ConsoleHub` is not supported. Each connection uses an independent `ctrl_id`, allowing concurrent management alongside other controllers.
+- **Credential storage sanitization**: `mqttPassword` and `token` stay in session memory by default and are not written to `localStorage`. Tokens are persisted only when "Remember Token" is checked; exported JSON excludes secrets by default, and imported nodes reset the remember toggle to off.
+- **CORS & cross-origin restrictions**: For cross-origin HTTP requests, the agent must be built with `OPSLET_ENABLE_CORS=ON` and allow the browser origin via `--cors-origin`. Direct connections to an MQTT broker's WebSocket port must also allow cross-origin access.
+- **TLS certificates & mixed content**: HTTPS/WSS certificate validation is handled by the browser; the frontend cannot configure custom CAs or skip verification (self-signed certificates must be trusted in the browser or added to the OS trust store). HTTPS pages cannot connect to plaintext `http://` or `ws://` endpoints—use `https://` / `wss://` consistently in production.
+- **Large downloads & directory browsing**: Browsers supporting the File System Access API (e.g., Chrome / Edge over HTTPS or `localhost`) stream large files directly to disk without hitting the `256 MiB` memory limit; other browsers fall back to in-memory `Blob` assembly (`256 MiB` per-file cap). For very large transfers, use `opsctl` or an SDK. Remote directory listing is not supported; enter the remote path manually to download.
+
+## Directory Layout
+
+```text
+.
+├── src/
+│   ├── App.vue
+│   ├── client/      # NodeConnection, SignedHttpClient, MqttChannel, resumable streaming transfer & FileSink
+│   ├── components/  # Sidebar, node & import/export modals, command terminal & batch panel, file transfer & node overview
+│   ├── proto/       # Pure TS wire protocol, security layer, MQTT-over-WS stack & streaming SHA-256
+│   ├── stores/      # Multi-node state, connections, config import/export, command exec & file transfer modules
+│   ├── styles/
+│   └── utils/       # Byte/time formatting & browser file download helpers
+├── tests/           # Built-in TypeScript unit tests
+├── index.html
+├── vite.config.ts
+├── package.json
+├── LICENSE
+├── NOTICE
+└── SECURITY.md
+```
+
+## License & Security
+
+- Copyright (C) 2026 ZhangTianJie `<ztj1993@gmail.com>`; see [NOTICE](NOTICE).
+- This project is licensed under `Apache-2.0`; see [LICENSE](LICENSE).
+- Do not disclose security vulnerabilities via public issues; follow [SECURITY.md](SECURITY.md) for private reporting.
