@@ -30,10 +30,9 @@ npm run build       # Build single-file bundle -> dist/opslet-console.html
 
 ## Quick Start
 
-1. Run `npm run build` to generate `dist/opslet-console.html` (or run `npm run dev` for development mode).
-2. Open `dist/opslet-console.html` directly in your browser.
-3. Add a node in the left sidebar and enter the agent address (e.g., `http://127.0.0.1:8380`; bare `host:port` auto-completes the scheme) and token. For MQTT agents, select `mqtt` as the transport preference and fill in the broker's `ws://`/`wss://` URL (e.g., `ws://127.0.0.1:9001/mqtt`), target `node_id`, and optional prefix/username/password.
-4. Click connect to manage the node across the **Command Terminal**, **File Transfer**, and **Node Overview** panels.
+1. Open the hosted console at `https://opslet.github.io/web-console/` (for `https://`/`wss://` or `localhost` agents), or download `opslet-console.html` from GitHub Releases / run `npm run build` locally to generate `dist/opslet-console.html` and open it directly in your browser for intranet plaintext `http://`/`ws://` environments.
+2. Add a node in the left sidebar and enter the agent address (e.g., `http://127.0.0.1:8380`; bare `host:port` auto-completes the scheme) and token. For MQTT agents, select `mqtt` as the transport preference and fill in the broker's `ws://`/`wss://` URL (e.g., `ws://127.0.0.1:9001/mqtt`), target `node_id`, and optional prefix/username/password.
+3. Click connect to manage the node across the **Command Terminal**, **File Transfer**, and **Node Overview** panels.
 
 ## Connection & Reconnect Behavior
 
@@ -45,8 +44,9 @@ npm run build       # Build single-file bundle -> dist/opslet-console.html
 
 - **Direct connection & MQTT broker (WebSocket) only**: Connects directly to an agent's forward HTTP/WS listener or via an MQTT broker's WebSocket port (e.g., Mosquitto `listener 9001` with `protocol websockets`, default path `/mqtt`) to reach `mqtt`-mode agents; reverse `ConsoleHub` is not supported. Each connection uses an independent `ctrl_id`, allowing concurrent management alongside other controllers.
 - **Credential storage sanitization**: `mqttPassword` and `token` stay in session memory by default and are not written to `localStorage`. Tokens are persisted only when "Remember Token" is checked; exported JSON excludes secrets by default, and imported nodes reset the remember toggle to off.
-- **CORS & cross-origin restrictions**: For cross-origin HTTP requests, the agent must be built with `OPSLET_ENABLE_CORS=ON` and allow the browser origin via `--cors-origin`. Direct connections to an MQTT broker's WebSocket port must also allow cross-origin access.
+- **CORS & cross-origin restrictions**: For cross-origin HTTP requests, the agent must be built with `OPSLET_ENABLE_CORS=ON` and allow the browser origin via `--cors-origin` (for the GitHub Pages deployment, allow `https://opslet.github.io` without the `/web-console` path). Direct connections to an MQTT broker's WebSocket port must also allow cross-origin access.
 - **TLS certificates & mixed content**: HTTPS/WSS certificate validation is handled by the browser; the frontend cannot configure custom CAs or skip verification (self-signed certificates must be trusted in the browser or added to the OS trust store). HTTPS pages cannot connect to plaintext `http://` or `ws://` endpoints—use `https://` / `wss://` consistently in production.
+- **Hosted GitHub Pages notes**: `https://opslet.github.io/web-console/` is served over HTTPS and cannot connect to non-localhost plaintext `http://`/`ws://` agents (use the offline `opslet-console.html` file instead). Because all GitHub Pages projects under `https://opslet.github.io` share the same origin and `localStorage`, keep "Remember Token" off for sensitive credentials on the hosted page.
 - **Large downloads & directory browsing**: Browsers supporting the File System Access API (e.g., Chrome / Edge over HTTPS or `localhost`) stream large files directly to disk without hitting the `256 MiB` memory limit; other browsers fall back to in-memory `Blob` assembly (`256 MiB` per-file cap). For very large transfers, use `opsctl` or an SDK. Remote directory listing is not supported; enter the remote path manually to download.
 
 ## Directory Layout

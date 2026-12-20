@@ -30,10 +30,9 @@ npm run build       # 构建单文件产物 -> dist/opslet-console.html
 
 ## 快速上手
 
-1. 运行 `npm run build` 生成 `dist/opslet-console.html`（或运行 `npm run dev` 进入开发模式）。
-2. 在浏览器中直接打开 `dist/opslet-console.html`。
-3. 在左侧节点列表新增节点，填入受控端地址（如 `http://127.0.0.1:8380`，输入裸 `host:port` 会自动补全协议）与 Token；若连接 MQTT 受控端，将传输偏好选为 `mqtt`，填入 Broker 的 `ws://`/`wss://` 地址（如 `ws://127.0.0.1:9001/mqtt`）、目标节点 `node_id` 与可选前缀/用户名/密码。
-4. 点击连接后，即可在 **命令终端**、**文件传输**、**节点概览** 三个面板中管理节点。
+1. 直接访问在线版 `https://opslet.github.io/web-console/`（适合连接 `https://`/`wss://` 或本机 `localhost` 受控端）；若用于内网明文 `http://`/`ws://` 环境，可从 GitHub Releases 下载 `opslet-console.html`，或本地运行 `npm run build` 生成 `dist/opslet-console.html` 后直接在浏览器中打开。
+2. 在左侧节点列表新增节点，填入受控端地址（如 `http://127.0.0.1:8380`，输入裸 `host:port` 会自动补全协议）与 Token；若连接 MQTT 受控端，将传输偏好选为 `mqtt`，填入 Broker 的 `ws://`/`wss://` 地址（如 `ws://127.0.0.1:9001/mqtt`）、目标节点 `node_id` 与可选前缀/用户名/密码。
+3. 点击连接后，即可在 **命令终端**、**文件传输**、**节点概览** 三个面板中管理节点。
 
 ## 连接与重连机制
 
@@ -45,8 +44,9 @@ npm run build       # 构建单文件产物 -> dist/opslet-console.html
 
 - **支持正向直连与 MQTT Broker（WebSocket）**：可直接连接受控端正向 HTTP/WS 端口，也可通过 Broker 的 WebSocket 监听端口（如 Mosquitto `listener 9001` 配 `protocol websockets`，默认路径 `/mqtt`）直连 `mqtt` 模式受控端；不支持反向 `ConsoleHub`。每次连接会生成独立 `ctrl_id`，可与其他控制端并发管理同一节点。
 - **凭证存储脱敏**：`mqttPassword` 与 `token` 默认仅驻留当前会话内存，不写入 `localStorage`；仅当手动勾选“记住 Token”时才写入持久化存储，导出 JSON 默认不包含密钥，导入节点也会默认关闭记住开关。
-- **CORS 与跨源限制**：跨源访问受控端 HTTP 接口时，受控端需启用 `OPSLET_ENABLE_CORS=ON` 并通过 `--cors-origin` 放行浏览器来源；直连 MQTT Broker 的 WebSocket 端口时同样需允许跨源。
+- **CORS 与跨源限制**：跨源访问受控端 HTTP 接口时，受控端需启用 `OPSLET_ENABLE_CORS=ON` 并通过 `--cors-origin` 放行浏览器来源（使用 GitHub Pages 在线版时放行 `https://opslet.github.io`，注意 Origin 不包含 `/web-console` 子路径）；直连 MQTT Broker 的 WebSocket 端口时同样需允许跨源。
 - **TLS 证书与混合内容**：由浏览器接管 HTTPS/WSS 证书校验，前端无法配置自定义 CA 或跳过校验（自签名证书需先在浏览器访问目标地址手动信任或导入系统根证书）；HTTPS 页面下无法访问明文 `http://` 或 `ws://` 地址，生产环境请统一使用 `https://` / `wss://`。
+- **在线托管版（GitHub Pages）**：`https://opslet.github.io/web-console/` 强制使用 HTTPS，无法连接非本机明文 `http://`/`ws://` 受控端（此类场景请使用离线单文件 `opslet-console.html`）。此外，`https://opslet.github.io` 域名下的各项目子站点共享同一 Origin 与 `localStorage`，在线版不建议对敏感 Token 勾选“记住 Token”。
 - **大文件下载与目录浏览**：支持 File System Access API 的浏览器（如 HTTPS 或 `localhost` 下的 Chrome / Edge）可将大文件边接收边写入本地磁盘，不受 `256 MiB` 内存上限限制；不支持该 API 的浏览器会降级为内存组装 `Blob`（单文件上限 `256 MiB`），超大文件传输建议使用 `opsctl` 或 SDK。暂不支持远程目录列表浏览，下载需手动输入远程路径。
 
 ## 目录结构
