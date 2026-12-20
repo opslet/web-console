@@ -1,6 +1,10 @@
-# web-console
+<p align="center">
+  <img src="https://raw.githubusercontent.com/opslet/.github/main/assets/opslet-icon.svg" alt="opslet" width="72" height="72" />
+</p>
 
-English | [简体中文](README.zh-CN.md)
+<h1 align="center">web-console</h1>
+
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
 Single-file multi-node Web Console for `opslet`, built with Vue 3 + TypeScript + Vite. All assets are bundled inline into a single standalone HTML file (`dist/opslet-console.html`), allowing you to manage multiple direct-connected `opslet` agents directly from a browser without a backend server, or connect to `mqtt`-mode agents via an MQTT broker's WebSocket port (`ws://`/`wss://`).
 

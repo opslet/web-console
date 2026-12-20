@@ -1,6 +1,10 @@
-# web-console
+<p align="center">
+  <img src="https://raw.githubusercontent.com/opslet/.github/main/assets/opslet-icon.svg" alt="opslet" width="72" height="72" />
+</p>
 
-[English](README.md) | 简体中文
+<h1 align="center">web-console</h1>
+
+<p align="center"><a href="README.md">English</a> | 简体中文</p>
 
 `opslet` 单文件多节点运维 Web 控制台，基于 Vue 3 + TypeScript + Vite 构建，将全部资源内联打包为单个独立 HTML 文件（`dist/opslet-console.html`），无需后端服务即可直接在浏览器中管理多台正向直连的 `opslet` 受控端，也支持通过 MQTT Broker 的 WebSocket 端口（`ws://`/`wss://`）连接 `mqtt` 模式受控端。
 

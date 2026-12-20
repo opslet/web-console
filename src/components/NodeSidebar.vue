@@ -160,10 +160,37 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
   <aside class="sidebar">
     <div class="sidebar-brand">
       <div class="brand-title">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.2">
-          <polygon points="12 2 2 7 12 12 22 7 12 2" />
-          <polyline points="2 17 12 22 22 17" />
-          <polyline points="2 12 12 17 22 12" />
+        <svg width="20" height="20" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="opslet-brand-grad" x1="13" y1="13" x2="51" y2="51" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--accent)" />
+              <stop offset="100%" stop-color="var(--cyan)" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M 37 13 H 23 A 10 10 0 0 0 13 23 V 41 A 10 10 0 0 0 23 51 H 41 A 10 10 0 0 0 51 41 V 27"
+            stroke="url(#opslet-brand-grad)"
+            stroke-width="5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <circle cx="48" cy="16" r="4.5" fill="var(--green)" />
+          <path
+            d="M 22 25 L 29.5 32 L 22 39"
+            stroke="var(--text-primary)"
+            stroke-width="5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <line
+            x1="33.5"
+            y1="39"
+            x2="42"
+            y2="39"
+            stroke="var(--text-primary)"
+            stroke-width="5"
+            stroke-linecap="round"
+          />
         </svg>
         <span>Opslet</span>
         <span class="brand-badge">{{ onlineCount }}/{{ nodes.length }}</span>
