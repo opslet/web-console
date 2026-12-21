@@ -861,6 +861,132 @@ button {
   gap: 10px;
 }
 
+/* Empty State Onboarding Guide */
+.guide-shell {
+  width: 100%;
+  max-width: 980px;
+  margin: 12px auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.guide-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px 20px;
+}
+
+.guide-hero-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.guide-hero-sub {
+  color: var(--text-secondary);
+  max-width: 760px;
+}
+
+.guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.guide-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.guide-card-featured {
+  border-color: rgba(6, 182, 212, 0.45);
+}
+
+.guide-desc {
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.guide-install-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.guide-install-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.guide-install-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.guide-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-term);
+  color: var(--term-stdout);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.guide-prefill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.guide-os-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.guide-tips {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 960px) {
+  .guide-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .error-banner {
   background: var(--red-soft);
   border: 1px solid rgba(239, 68, 68, 0.4);

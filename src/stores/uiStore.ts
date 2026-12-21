@@ -2,8 +2,31 @@
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
 import { ref } from "vue";
+import type { TransportPreference } from "../client/nodeConnection.ts";
 import { t } from "../i18n/index.ts";
-import type { TokenStorageMode } from "./nodeTypes.ts";
+import type { ManagedNode, TokenStorageMode } from "./nodeTypes.ts";
+
+export interface NodeFormPrefill {
+  name?: string;
+  group?: string;
+  preferTransport?: TransportPreference;
+  endpoint?: string;
+  mqttNodeId?: string;
+  mqttPrefix?: string;
+}
+
+export interface NodeFormModalState {
+  open: boolean;
+  editingNode: ManagedNode | null;
+  cloneSource: ManagedNode | null;
+  defaultGroup: string;
+  prefill: NodeFormPrefill | null;
+}
+
+export interface NodeIoModalState {
+  open: boolean;
+  initialTab: "export" | "import";
+}
 
 export interface ToastItem {
   id: number;
@@ -40,6 +63,17 @@ const toasts = ref<ToastItem[]>([]);
 const confirmState = ref<ConfirmState | null>(null);
 const tokenPromptState = ref<TokenPromptState | null>(null);
 const sidebarCollapsed = ref(false);
+const nodeFormModalState = ref<NodeFormModalState>({
+  open: false,
+  editingNode: null,
+  cloneSource: null,
+  defaultGroup: "",
+  prefill: null,
+});
+const nodeIoModalState = ref<NodeIoModalState>({
+  open: false,
+  initialTab: "export",
+});
 
 /* =========================================================================
  * Shared LIFO Escape Stack (closes only the topmost modal on Escape)
@@ -162,6 +196,63 @@ export function toggleSidebar(): void {
   sidebarCollapsed.value = !sidebarCollapsed.value;
 }
 
+export function openAddNodeModal(opts?: {
+  defaultGroup?: string;
+  prefill?: NodeFormPrefill;
+}): void {
+  nodeFormModalState.value = {
+    open: true,
+    editingNode: null,
+    cloneSource: null,
+    defaultGroup: opts?.defaultGroup ?? "",
+    prefill: opts?.prefill ? { ...opts.prefill } : null,
+  };
+}
+
+export function openEditNodeModal(node: ManagedNode): void {
+  nodeFormModalState.value = {
+    open: true,
+    editingNode: node,
+    cloneSource: null,
+    defaultGroup: "",
+    prefill: null,
+  };
+}
+
+export function openCloneNodeModal(node: ManagedNode): void {
+  nodeFormModalState.value = {
+    open: true,
+    editingNode: null,
+    cloneSource: node,
+    defaultGroup: "",
+    prefill: null,
+  };
+}
+
+export function closeNodeFormModal(): void {
+  nodeFormModalState.value = {
+    open: false,
+    editingNode: null,
+    cloneSource: null,
+    defaultGroup: "",
+    prefill: null,
+  };
+}
+
+export function openNodeIoModal(initialTab: "export" | "import" = "export"): void {
+  nodeIoModalState.value = {
+    open: true,
+    initialTab,
+  };
+}
+
+export function closeNodeIoModal(): void {
+  nodeIoModalState.value = {
+    open: false,
+    initialTab: "export",
+  };
+}
+
 export async function copyToClipboard(text: string, okMsg?: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -179,5 +270,7 @@ export function useUiStore() {
     confirmState,
     tokenPromptState,
     sidebarCollapsed,
+    nodeFormModalState,
+    nodeIoModalState,
   };
 }

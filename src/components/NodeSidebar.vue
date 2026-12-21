@@ -18,9 +18,14 @@ import {
   toggleCheckNode,
   useNodeStore,
 } from "../stores/nodeStore.ts";
-import { requestConfirm, showToast } from "../stores/uiStore.ts";
-import NodeFormModal from "./NodeFormModal.vue";
-import NodeIoModal from "./NodeIoModal.vue";
+import {
+  openAddNodeModal,
+  openCloneNodeModal,
+  openEditNodeModal,
+  openNodeIoModal,
+  requestConfirm,
+  showToast,
+} from "../stores/uiStore.ts";
 
 type StatusFilter = "all" | "online" | "offline" | "error";
 
@@ -102,34 +107,18 @@ function checkOnlineNodes(): void {
   setCheckedNodes(onlineIds);
 }
 
-/* Modal states */
-const showNodeModal = ref(false);
-const editingNode = ref<ManagedNode | null>(null);
-const cloneSource = ref<ManagedNode | null>(null);
-const showIoModal = ref(false);
-
 function openAddModal(): void {
-  editingNode.value = null;
-  cloneSource.value = null;
-  showNodeModal.value = true;
+  openAddNodeModal({
+    defaultGroup: activeGroup.value !== "__all__" ? activeGroup.value : "",
+  });
 }
 
 function openEditModal(node: ManagedNode): void {
-  editingNode.value = node;
-  cloneSource.value = null;
-  showNodeModal.value = true;
+  openEditNodeModal(node);
 }
 
 function openCloneModal(node: ManagedNode): void {
-  editingNode.value = null;
-  cloneSource.value = node;
-  showNodeModal.value = true;
-}
-
-function closeNodeModal(): void {
-  showNodeModal.value = false;
-  editingNode.value = null;
-  cloneSource.value = null;
+  openCloneNodeModal(node);
 }
 
 async function handleDeleteNode(node: ManagedNode): Promise<void> {
@@ -215,7 +204,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
         <button class="btn btn-sm" style="flex: 1" :disabled="activeConnCount === 0" @click="disconnectAllNodes">
           {{ t("sidebar.disconnectAll") }}
         </button>
-        <button class="btn btn-sm" :title="t('sidebar.importExportTitle')" @click="showIoModal = true">
+        <button class="btn btn-sm" :title="t('sidebar.importExportTitle')" @click="openNodeIoModal('export')">
           {{ t("sidebar.importExport") }}
         </button>
       </div>
@@ -375,15 +364,5 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
         </div>
       </div>
     </div>
-
-    <NodeFormModal
-      :open="showNodeModal"
-      :editing-node="editingNode"
-      :clone-source="cloneSource"
-      :default-group="activeGroup !== '__all__' ? activeGroup : ''"
-      @close="closeNodeModal"
-    />
-
-    <NodeIoModal :open="showIoModal" @close="showIoModal = false" />
   </aside>
 </template>

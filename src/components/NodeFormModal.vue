@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> -->
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { buildHttpBase, type TransportPreference } from "../client/nodeConnection.ts";
 import { useI18n } from "../i18n/index.ts";
 import {
@@ -19,13 +19,14 @@ import {
   type TokenStorageMode,
   updateNode,
 } from "../stores/nodeStore.ts";
-import { pushEscapeHandler, showToast } from "../stores/uiStore.ts";
+import { type NodeFormPrefill, pushEscapeHandler, showToast } from "../stores/uiStore.ts";
 
 const props = defineProps<{
   open: boolean;
   editingNode: ManagedNode | null;
   cloneSource?: ManagedNode | null;
   defaultGroup?: string;
+  prefill?: NodeFormPrefill | null;
 }>();
 
 const emit = defineEmits<{
@@ -37,6 +38,7 @@ const DEFAULT_HTTP_ENDPOINT = "http://127.0.0.1:8380";
 const DEFAULT_MQTT_ENDPOINT = "ws://127.0.0.1:9001/mqtt";
 
 const showToken = ref(false);
+const tokenInputRef = ref<HTMLInputElement | null>(null);
 const formName = ref("");
 const formGroup = ref("");
 const formEndpoint = ref("");
@@ -63,14 +65,18 @@ function populateForm(): void {
     formMqttUsername.value = source.mqttUsername ?? "";
     formMqttPassword.value = source.mqttPassword ?? "";
   } else {
-    formName.value = "";
-    formGroup.value = props.defaultGroup ?? "";
-    formEndpoint.value = DEFAULT_HTTP_ENDPOINT;
+    const prefill = props.prefill;
+    const transport = prefill?.preferTransport ?? "auto";
+    formName.value = prefill?.name ?? "";
+    formGroup.value = prefill?.group ?? props.defaultGroup ?? "";
+    formTransport.value = transport;
+    formEndpoint.value =
+      prefill?.endpoint?.trim() ||
+      (transport === "mqtt" ? DEFAULT_MQTT_ENDPOINT : DEFAULT_HTTP_ENDPOINT);
     formToken.value = "";
     formTokenStorage.value = "memory";
-    formTransport.value = "auto";
-    formMqttNodeId.value = "";
-    formMqttPrefix.value = "opslet";
+    formMqttNodeId.value = prefill?.mqttNodeId ?? "";
+    formMqttPrefix.value = prefill?.mqttPrefix || "opslet";
     formMqttUsername.value = "";
     formMqttPassword.value = "";
   }
@@ -94,12 +100,17 @@ function detachEscape(): void {
 }
 
 watch(
-  () => [props.open, props.editingNode, props.cloneSource] as const,
+  () => [props.open, props.editingNode, props.cloneSource, props.prefill] as const,
   ([isOpen]) => {
     detachEscape();
     if (isOpen) {
       removeEscape = pushEscapeHandler(close);
       populateForm();
+      if (!props.editingNode && !props.cloneSource && props.prefill?.endpoint?.trim()) {
+        void nextTick(() => {
+          tokenInputRef.value?.focus();
+        });
+      }
     } else {
       clearSecrets();
     }
@@ -353,6 +364,7 @@ function submitNodeForm(): void {
           <label class="field-label">{{ t("nodeForm.token") }}</label>
           <div class="toolbar-row">
             <input
+              ref="tokenInputRef"
               v-model="formToken"
               class="input mono"
               :type="showToken ? 'text' : 'password'"

@@ -13,6 +13,7 @@ const { t } = useI18n();
 
 const props = defineProps<{
   open: boolean;
+  initialTab?: "export" | "import";
 }>();
 
 const emit = defineEmits<{
@@ -42,17 +43,19 @@ function detachEscape(): void {
 }
 
 watch(
-  () => props.open,
-  (isOpen) => {
+  () => [props.open, props.initialTab] as const,
+  ([isOpen]) => {
     detachEscape();
     includeTokens.value = false;
     importText.value = "";
     if (isOpen) {
       removeEscape = pushEscapeHandler(close);
+      ioTab.value = props.initialTab ?? "export";
       ioFeedback.value = "";
       ioError.value = "";
     }
   },
+  { immediate: true },
 );
 
 onBeforeUnmount(detachEscape);

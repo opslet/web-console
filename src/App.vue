@@ -4,8 +4,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import ConfirmModal from "./components/ConfirmModal.vue";
+import EmptyStateGuide from "./components/EmptyStateGuide.vue";
 import ExecSessionPanel from "./components/ExecSessionPanel.vue";
 import FileTransferPanel from "./components/FileTransferPanel.vue";
+import NodeFormModal from "./components/NodeFormModal.vue";
+import NodeIoModal from "./components/NodeIoModal.vue";
 import NodeOverview from "./components/NodeOverview.vue";
 import NodeSidebar from "./components/NodeSidebar.vue";
 import ToastHost from "./components/ToastHost.vue";
@@ -17,13 +20,18 @@ import {
   disconnectNode,
   useNodeStore,
 } from "./stores/nodeStore.ts";
-import { toggleSidebar, useUiStore } from "./stores/uiStore.ts";
+import {
+  closeNodeFormModal,
+  closeNodeIoModal,
+  toggleSidebar,
+  useUiStore,
+} from "./stores/uiStore.ts";
 
 type ActiveTab = "exec" | "files" | "overview";
 
 const { t, toggleLocale } = useI18n();
-const { selectedNode, selectedRuntime, checkedNodeIds } = useNodeStore();
-const { sidebarCollapsed } = useUiStore();
+const { nodes, selectedNode, selectedRuntime, checkedNodeIds } = useNodeStore();
+const { sidebarCollapsed, nodeFormModalState, nodeIoModalState } = useUiStore();
 const activeTab = ref<ActiveTab>("exec");
 const theme = ref<"dark" | "light">("dark");
 
@@ -250,13 +258,12 @@ async function handleToggleConnect(): Promise<void> {
         </div>
 
         <template v-if="!selectedNode && activeTab !== 'overview'">
-          <div class="card empty-state">
+          <EmptyStateGuide v-if="nodes.length === 0" />
+          <div v-else class="card empty-state">
             <div style="font-size: 16px; font-weight: 700; color: var(--text-primary)">
-              {{ t("app.noNodesTitle") }}
+              {{ t("app.selectNodeTitle") }}
             </div>
-            <div>
-              {{ t("app.noNodesHintBefore") }}<strong>{{ t("app.noNodesHintButton") }}</strong>{{ t("app.noNodesHintMid") }}<code class="mono">opslet</code>{{ t("app.noNodesHintAfter") }}
-            </div>
+            <div>{{ t("app.selectNodeHint") }}</div>
           </div>
         </template>
 
@@ -270,6 +277,19 @@ async function handleToggleConnect(): Promise<void> {
       </section>
     </main>
 
+    <NodeFormModal
+      :open="nodeFormModalState.open"
+      :editing-node="nodeFormModalState.editingNode"
+      :clone-source="nodeFormModalState.cloneSource"
+      :default-group="nodeFormModalState.defaultGroup"
+      :prefill="nodeFormModalState.prefill"
+      @close="closeNodeFormModal"
+    />
+    <NodeIoModal
+      :open="nodeIoModalState.open"
+      :initial-tab="nodeIoModalState.initialTab"
+      @close="closeNodeIoModal"
+    />
     <ToastHost />
     <ConfirmModal />
     <TokenPromptModal />
