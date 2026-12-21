@@ -38,6 +38,61 @@ npm run build       # 构建单文件产物 -> dist/opslet-console.html
 2. 在左侧节点列表新增节点，填入受控端地址（如 `http://127.0.0.1:8380`，输入裸 `host:port` 会自动补全协议）与 Token；若连接 MQTT 受控端，将传输偏好选为 `mqtt`，填入 Broker 的 `ws://`/`wss://` 地址（如 `ws://127.0.0.1:9001/mqtt`）、目标节点 `node_id` 与可选前缀/用户名/密码。
 3. 点击连接后，即可在 **命令终端**、**文件传输**、**节点概览** 三个面板中管理节点。
 
+### 示例：通过在线版 + 公共 MQTT 快速体验
+
+如果希望在不自建服务端、不配置证书的前提下快速体验在线控制台，可配合 EMQX 公共测试 Broker 使用：
+
+1. 通过一键安装脚本安装并启动 `opslet` 受控端（会自动生成随机 Token 并在末尾打印）：
+
+   ```sh
+   # Linux / OpenWrt（POSIX sh）
+   PREFIX="opslet-demo-$(openssl rand -hex 4)"
+   curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+     | sudo sh -s -- \
+       --id demo-node \
+       --mqtt mqtts://broker.emqx.io:8883 \
+       --mqtt-prefix "$PREFIX" \
+     && echo "MQTT Prefix: $PREFIX"
+   ```
+
+   ```powershell
+   # Windows（管理员权限 PowerShell）
+   $env:OPSLET_NODE_ID = 'demo-node'
+   $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
+   $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+   irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+   Write-Host "MQTT Prefix: $env:OPSLET_MQTT_PREFIX"
+   ```
+
+2. 打开 `https://opslet.github.io/web-console/`，在左侧点击添加受控节点并填写：
+   - **首选传输协议**：`MQTT Broker（WebSocket MQTT 3.1.1）`
+   - **MQTT Broker WebSocket 地址**：`wss://broker.emqx.io:8084/mqtt`
+   - **目标节点 ID（`node_id`）**：`demo-node`
+   - **Topic 前缀**：填写第 1 步输出的 `MQTT Prefix`
+   - **预共享 Token**：填写第 1 步输出的随机 Token
+
+   也可以直接在侧边栏导入以下最小配置 JSON（将 `mqttPrefix` 替换为第 1 步输出的值）：
+
+   ```json
+   {
+     "version": 1,
+     "nodes": [
+       {
+         "name": "demo-node",
+         "endpoint": "wss://broker.emqx.io:8084/mqtt",
+         "preferTransport": "mqtt",
+         "mqttNodeId": "demo-node",
+         "mqttPrefix": "opslet-demo-xxxxxxxx",
+         "token": ""
+       }
+     ]
+   }
+   ```
+
+3. 点击连接，即可使用 **命令终端**、**文件传输** 与 **节点概览** 面板。
+
+> **公共测试环境提醒**：`broker.emqx.io` 为公开共享测试服务器，无 ACL 隔离，**切勿用于生产环境或传输敏感信息**；联调时务必使用唯一 `--mqtt-prefix` 与高强度 Token。
+
 ## 连接与重连机制
 
 - **协议自适应（`auto`）**：优先尝试 WebSocket（建连超时 `min(timeoutMs, 8s)`、带内 2 步鉴权握手超时 `min(timeoutMs, 5s)`）；非鉴权错误自动回退到 HTTP `POST /v1/rpc`。也可显式锁定 `ws`、`http` 或 `mqtt`。

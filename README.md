@@ -38,6 +38,61 @@ npm run build       # Build single-file bundle -> dist/opslet-console.html
 2. Add a node in the left sidebar and enter the agent address (e.g., `http://127.0.0.1:8380`; bare `host:port` auto-completes the scheme) and token. For MQTT agents, select `mqtt` as the transport preference and fill in the broker's `ws://`/`wss://` URL (e.g., `ws://127.0.0.1:9001/mqtt`), target `node_id`, and optional prefix/username/password.
 3. Click connect to manage the node across the **Command Terminal**, **File Transfer**, and **Node Overview** panels.
 
+### Example: Try Online with Public MQTT
+
+To test the hosted console without deploying a server or configuring TLS certificates, pair it with the public EMQX test broker:
+
+1. Install and start an `opslet` agent with the one-click installer (auto-generates a random token and prints it at the end):
+
+   ```sh
+   # Linux / OpenWrt (POSIX sh)
+   PREFIX="opslet-demo-$(openssl rand -hex 4)"
+   curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
+     | sudo sh -s -- \
+       --id demo-node \
+       --mqtt mqtts://broker.emqx.io:8883 \
+       --mqtt-prefix "$PREFIX" \
+     && echo "MQTT Prefix: $PREFIX"
+   ```
+
+   ```powershell
+   # Windows (elevated PowerShell)
+   $env:OPSLET_NODE_ID = 'demo-node'
+   $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
+   $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+   irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
+   Write-Host "MQTT Prefix: $env:OPSLET_MQTT_PREFIX"
+   ```
+
+2. Open `https://opslet.github.io/web-console/`, add a node in the left sidebar, and fill in:
+   - **Transport**: `MQTT Broker (WebSocket MQTT 3.1.1)`
+   - **MQTT Broker WebSocket URL**: `wss://broker.emqx.io:8084/mqtt`
+   - **Target `node_id`**: `demo-node`
+   - **Topic Prefix**: the `MQTT Prefix` printed in step 1
+   - **Token**: the random token printed in step 1
+
+   Alternatively, import the minimal `opslet-nodes.json` below in the sidebar (replace `mqttPrefix` with the value printed in step 1):
+
+   ```json
+   {
+     "version": 1,
+     "nodes": [
+       {
+         "name": "demo-node",
+         "endpoint": "wss://broker.emqx.io:8084/mqtt",
+         "preferTransport": "mqtt",
+         "mqttNodeId": "demo-node",
+         "mqttPrefix": "opslet-demo-xxxxxxxx",
+         "token": ""
+       }
+     ]
+   }
+   ```
+
+3. Click connect to use the **Command Terminal**, **File Transfer**, and **Node Overview** panels.
+
+> **Public broker warning**: `broker.emqx.io` is a shared public test broker with no ACL isolation. **Do not use it for production workloads or sensitive data**, and always use a unique `--mqtt-prefix` and a strong token.
+
 ## Connection & Reconnect Behavior
 
 - **Adaptive protocol (`auto`)**: Attempts WebSocket first (connect timeout `min(timeoutMs, 8s)`, in-band 2-step auth handshake timeout `min(timeoutMs, 5s)`) and falls back to HTTP `POST /v1/rpc` on non-auth errors. You can also pin `ws`, `http`, or `mqtt` explicitly.
