@@ -116,7 +116,7 @@ function submitImport(): void {
 </script>
 
 <template>
-  <div v-if="open" class="modal-backdrop" @click.self="close">
+  <div v-if="open" class="modal-backdrop">
     <div class="modal-box" style="max-width: 560px">
       <div class="card-title" style="margin: 0">
         <span>{{ t("nodeIo.title") }}</span>

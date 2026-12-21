@@ -148,7 +148,7 @@ onBeforeUnmount(detachEscape);
       </span>
     </template>
 
-    <div v-if="showModal" class="modal-backdrop" @click.self="closeModal">
+    <div v-if="showModal" class="modal-backdrop">
       <div class="modal-box" style="max-width: 580px; max-height: 85vh; overflow-y: auto">
         <div class="card-title" style="margin: 0">
           <span>{{ t("snippets.modalTitle") }}</span>

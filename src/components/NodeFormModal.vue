@@ -274,7 +274,7 @@ function submitNodeForm(): void {
 </script>
 
 <template>
-  <div v-if="open" class="modal-backdrop" @click.self="close">
+  <div v-if="open" class="modal-backdrop">
     <form class="modal-box" style="max-width: 540px" @submit.prevent="submitNodeForm">
       <div class="card-title" style="margin: 0">
         <span>

@@ -73,7 +73,7 @@ onBeforeUnmount(detachEscape);
 </script>
 
 <template>
-  <div v-if="tokenPromptState" class="modal-backdrop modal-backdrop-top" @click.self="cancel">
+  <div v-if="tokenPromptState" class="modal-backdrop modal-backdrop-top">
     <form class="modal-box" style="max-width: 440px" @submit.prevent="submit">
       <div class="card-title" style="margin: 0">
         <span>{{ tokenPromptState.needToken ? t("tokenPrompt.titleToken") : t("tokenPrompt.titleMqttPass") }}</span>
