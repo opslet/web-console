@@ -3,6 +3,7 @@
 
 import { markRaw } from "vue";
 import { NodeConnection, type NodeInfo } from "../client/nodeConnection.ts";
+import { t } from "../i18n/index.ts";
 import {
   batchTransferAborters,
   connectingPromises,
@@ -36,7 +37,7 @@ export async function connectNode(id: string): Promise<NodeInfo> {
   }
   if (!node.token) {
     rt.status = "error";
-    rt.error = "请先在节点配置中填写预共享 Token";
+    rt.error = t("err.tokenMissing");
     throw new Error(rt.error);
   }
 

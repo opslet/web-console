@@ -3,8 +3,10 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, watch } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import { pushEscapeHandler, resolveConfirm, useUiStore } from "../stores/uiStore.ts";
 
+const { t } = useI18n();
 const { confirmState } = useUiStore();
 
 let removeEscape: (() => void) | null = null;
@@ -37,7 +39,7 @@ onBeforeUnmount(detachEscape);
         {{ confirmState.message }}
       </div>
       <div class="modal-actions">
-        <button class="btn" type="button" @click="resolveConfirm(false)">取消</button>
+        <button class="btn" type="button" @click="resolveConfirm(false)">{{ t("common.cancel") }}</button>
         <button
           class="btn"
           :class="confirmState.danger ? 'btn-danger' : 'btn-primary'"

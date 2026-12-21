@@ -15,6 +15,7 @@ import {
   RemoteExecHandle,
   wrapScriptWithPwdTrap,
 } from "../src/client/nodeConnection.ts";
+import { setLocale } from "../src/i18n/index.ts";
 import {
   decodeFrameOne,
   encodeFrame,
@@ -1350,6 +1351,7 @@ async function main(): Promise<void> {
       assert.equal(afterMerge?.mqttPassword, "imp-pass");
 
       // Password without username must be rejected in addNode and importNodesJson
+      setLocale("en", false);
       assert.throws(
         () =>
           addNode({
@@ -1360,7 +1362,7 @@ async function main(): Promise<void> {
             mqttNodeId: "n1",
             mqttPassword: "secret",
           }),
-        /用户名/,
+        /username/i,
       );
       assert.throws(
         () =>

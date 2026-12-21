@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
+import { t } from "../i18n/index.ts";
 import { ErrorCode, OpsletError } from "../proto/protocol.ts";
 import type { FileSink } from "./fileSink.ts";
 
@@ -242,7 +243,7 @@ export function makeDownloadSizeLimitError(sizeOrReceived: number, maxBytes: num
   const actualMiB = (sizeOrReceived / (1024 * 1024)).toFixed(1);
   return new OpsletError(
     ErrorCode.BAD_REQUEST,
-    `文件大小 (${actualMiB} MiB) 超过当前浏览器内存下载上限 (${limitMiB} MiB)；大文件请使用支持直写磁盘的浏览器（Chrome/Edge HTTPS 或 localhost）或改用 opsctl get / SDK`,
+    t("err.downloadSizeLimit", { actual: actualMiB, limit: limitMiB }),
     "file.get",
   );
 }

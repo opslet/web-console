@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { buildHttpBase, type TransportPreference } from "../client/nodeConnection.ts";
+import { useI18n } from "../i18n/index.ts";
 import {
   buildMqttWsUrl,
   isValidMqttEndpoint,
@@ -31,6 +32,7 @@ const emit = defineEmits<{
   close: [];
 }>();
 
+const { t } = useI18n();
 const DEFAULT_HTTP_ENDPOINT = "http://127.0.0.1:8380";
 const DEFAULT_MQTT_ENDPOINT = "ws://127.0.0.1:9001/mqtt";
 
@@ -50,7 +52,7 @@ const formError = ref("");
 function populateForm(): void {
   const source = props.editingNode ?? props.cloneSource ?? null;
   if (source) {
-    formName.value = props.editingNode ? source.name : `${source.name}-副本`;
+    formName.value = props.editingNode ? source.name : `${source.name}${t("nodeForm.copySuffix")}`;
     formGroup.value = source.group ?? "";
     formEndpoint.value = source.endpoint;
     formToken.value = source.token;
@@ -146,19 +148,11 @@ const endpointWarnings = computed<string[]>(() => {
   if (!isPlaintext) return [];
   const warnings: string[] = [];
   if (!isLoopbackHost(u.hostname)) {
-    warnings.push(
-      isMqtt
-        ? "明文传输风险：当前 MQTT Broker WebSocket 地址通过非加密 ws:// 连接非本机 Broker，命令与文件内容未受 TLS 加密保护，在非可信网络中建议改用 wss://。"
-        : "明文传输风险：当前地址通过非加密 http:// / ws:// 连接非本机节点，命令输出与文件内容未受 TLS 加密保护，在非可信网络中建议改用 https:// 或 wss://。",
-    );
+    warnings.push(isMqtt ? t("nodeForm.warnPlaintextMqtt") : t("nodeForm.warnPlaintext"));
   }
   const isHttpsPage = typeof window !== "undefined" && window.location?.protocol === "https:";
   if (isHttpsPage) {
-    warnings.push(
-      isMqtt
-        ? "混合内容拦截提示：当前控制台运行在 HTTPS 页面下，浏览器通常会拦截对明文 ws:// Broker 的连接，请改用 wss:// 地址。"
-        : "混合内容拦截提示：当前控制台运行在 HTTPS 页面下，浏览器通常会拦截对明文 http:// / ws:// 节点的请求，请改用 https:// / wss:// 地址。",
-    );
+    warnings.push(isMqtt ? t("nodeForm.warnMixedContentMqtt") : t("nodeForm.warnMixedContent"));
   }
   return warnings;
 });
@@ -174,8 +168,8 @@ function submitNodeForm(): void {
   const isMqtt = formTransport.value === "mqtt";
   if (!ep) {
     formError.value = isMqtt
-      ? "请输入 MQTT Broker WebSocket 地址"
-      : "请输入受控节点地址（Endpoint）";
+      ? t("nodeForm.errMqttEndpointRequired")
+      : t("nodeForm.errEndpointRequired");
     return;
   }
   if (isMqtt) {
@@ -183,34 +177,34 @@ function submitNodeForm(): void {
       try {
         buildMqttWsUrl(ep);
       } catch (err) {
-        formError.value = `MQTT Broker 地址无效：${(err as Error).message}`;
+        formError.value = t("nodeForm.errMqttEndpointInvalidDetail", { msg: (err as Error).message });
       }
-      if (!formError.value) formError.value = "MQTT Broker 地址无效";
+      if (!formError.value) formError.value = t("nodeForm.errMqttEndpointInvalid");
       return;
     }
     if (!isValidNodeId(formMqttNodeId.value.trim())) {
-      formError.value = "目标节点 ID（node_id）必填，且仅允许 [A-Za-z0-9._:-]，长度 1..127";
+      formError.value = t("nodeForm.errMqttNodeId");
       return;
     }
     const prefix = formMqttPrefix.value.trim() || "opslet";
     if (!isValidMqttPrefix(prefix)) {
-      formError.value = "Topic 前缀不合法：需 1..127 可见 ASCII，且不得以 / 开头/结尾或包含 //、+、#";
+      formError.value = t("nodeForm.errMqttPrefix");
       return;
     }
     if (formMqttPassword.value && !formMqttUsername.value.trim()) {
-      formError.value = "填写 Broker 密码时必须同时填写 Broker 用户名";
+      formError.value = t("nodeForm.errMqttPassNeedsUser");
       return;
     }
   } else {
     try {
       buildHttpBase(ep);
     } catch (err) {
-      formError.value = `节点地址无效：${(err as Error).message}`;
+      formError.value = t("nodeForm.errEndpointInvalid", { msg: (err as Error).message });
       return;
     }
   }
   if (!formToken.value) {
-    formError.value = "预共享 Token 不能为空";
+    formError.value = t("nodeForm.errTokenRequired");
     return;
   }
   const mqttPatch = isMqtt
@@ -238,7 +232,7 @@ function submitNodeForm(): void {
       preferTransport: formTransport.value,
       ...mqttPatch,
     });
-    showToast("节点配置已更新", "success");
+    showToast(t("nodeForm.updatedToast"), "success");
   } else {
     const created = addNode({
       name: formName.value.trim() || ep,
@@ -251,7 +245,7 @@ function submitNodeForm(): void {
       ...mqttPatch,
     });
     selectNode(created.id);
-    showToast(`已添加节点 “${created.name}”`, "success");
+    showToast(t("nodeForm.addedToast", { name: created.name }), "success");
   }
   close();
 }
@@ -261,7 +255,9 @@ function submitNodeForm(): void {
   <div v-if="open" class="modal-backdrop" @click.self="close">
     <form class="modal-box" style="max-width: 540px" @submit.prevent="submitNodeForm">
       <div class="card-title" style="margin: 0">
-        <span>{{ editingNode ? "编辑节点" : cloneSource ? "克隆节点" : "添加受控节点" }}</span>
+        <span>
+          {{ editingNode ? t("nodeForm.titleEdit") : cloneSource ? t("nodeForm.titleClone") : t("nodeForm.titleAdd") }}
+        </span>
         <button class="btn btn-sm btn-icon" type="button" @click="close">×</button>
       </div>
 
@@ -270,34 +266,34 @@ function submitNodeForm(): void {
       <div class="form-grid">
         <div class="form-row">
           <div>
-            <label class="field-label">节点别名</label>
-            <input v-model="formName" class="input" placeholder="如：OpenWrt-主路由 / HK-VPS-01" />
+            <label class="field-label">{{ t("nodeForm.name") }}</label>
+            <input v-model="formName" class="input" :placeholder="t('nodeForm.namePlaceholder')" />
           </div>
           <div>
-            <label class="field-label">分组标签（可选）</label>
-            <input v-model="formGroup" class="input" placeholder="如：边缘网关 / 生产集群" />
+            <label class="field-label">{{ t("nodeForm.group") }}</label>
+            <input v-model="formGroup" class="input" :placeholder="t('nodeForm.groupPlaceholder')" />
           </div>
         </div>
         <div>
-          <label class="field-label">首选传输协议</label>
+          <label class="field-label">{{ t("nodeForm.transport") }}</label>
           <select v-model="formTransport" class="select">
-            <option value="auto">自动适配（优先 WS，无 WS 自动降级 HTTP）</option>
-            <option value="ws">强制 WebSocket（/v1/ws + 16B 二进制帧）</option>
-            <option value="http">强制 HTTP（/v1/rpc + 轮询日志 + /v1/file）</option>
-            <option value="mqtt">MQTT Broker（WebSocket MQTT 3.1.1）</option>
+            <option value="auto">{{ t("nodeForm.transportAuto") }}</option>
+            <option value="ws">{{ t("nodeForm.transportWs") }}</option>
+            <option value="http">{{ t("nodeForm.transportHttp") }}</option>
+            <option value="mqtt">{{ t("nodeForm.transportMqtt") }}</option>
           </select>
         </div>
         <div>
           <label class="field-label">
-            {{ formTransport === "mqtt" ? "MQTT Broker WebSocket 地址" : "节点地址（Endpoint）" }}
+            {{ formTransport === "mqtt" ? t("nodeForm.mqttEndpoint") : t("nodeForm.endpoint") }}
           </label>
           <input
             v-model="formEndpoint"
             class="input mono"
             :placeholder="
               formTransport === 'mqtt'
-                ? 'ws://127.0.0.1:9001/mqtt 或 wss://broker.example.com:8084/mqtt'
-                : 'http://192.168.1.1:8380 或 ws://192.168.1.1:8380'
+                ? t('nodeForm.mqttEndpointPlaceholder')
+                : t('nodeForm.endpointPlaceholder')
             "
           />
           <div
@@ -312,15 +308,15 @@ function submitNodeForm(): void {
         <template v-if="formTransport === 'mqtt'">
           <div class="form-row">
             <div>
-              <label class="field-label">目标节点 ID（node_id，必填）</label>
+              <label class="field-label">{{ t("nodeForm.mqttNodeId") }}</label>
               <input
                 v-model="formMqttNodeId"
                 class="input mono"
-                placeholder="如：router-01"
+                :placeholder="t('nodeForm.mqttNodeIdPlaceholder')"
               />
             </div>
             <div>
-              <label class="field-label">Topic 前缀</label>
+              <label class="field-label">{{ t("nodeForm.mqttPrefix") }}</label>
               <input
                 v-model="formMqttPrefix"
                 class="input mono"
@@ -330,60 +326,59 @@ function submitNodeForm(): void {
           </div>
           <div class="form-row">
             <div>
-              <label class="field-label">Broker 用户名（可选）</label>
+              <label class="field-label">{{ t("nodeForm.mqttUser") }}</label>
               <input
                 v-model="formMqttUsername"
                 class="input mono"
-                placeholder="MQTT username"
+                :placeholder="t('nodeForm.mqttUserPlaceholder')"
                 autocomplete="off"
               />
             </div>
             <div>
-              <label class="field-label">Broker 密码（可选）</label>
+              <label class="field-label">{{ t("nodeForm.mqttPass") }}</label>
               <input
                 v-model="formMqttPassword"
                 class="input mono"
                 type="password"
-                placeholder="MQTT password"
+                :placeholder="t('nodeForm.mqttPassPlaceholder')"
                 autocomplete="new-password"
               />
             </div>
           </div>
           <div style="font-size: 12px; color: var(--text-muted)">
-            MQTT 模式使用 WebSocket MQTT 3.1.1 连接 Broker，地址需指向 Broker 的 WebSocket 监听端口（如
-            ws://127.0.0.1:9001/mqtt）。Broker 密码与预共享 Token 共用下方凭证保留策略。
+            {{ t("nodeForm.mqttHint") }}
           </div>
         </template>
         <div>
-          <label class="field-label">预共享 Token</label>
+          <label class="field-label">{{ t("nodeForm.token") }}</label>
           <div class="toolbar-row">
             <input
               v-model="formToken"
               class="input mono"
               :type="showToken ? 'text' : 'password'"
-              placeholder="请输入节点预共享 Token（必填）"
+              :placeholder="t('nodeForm.tokenPlaceholder')"
             />
             <button class="btn btn-sm" type="button" @click="showToken = !showToken">
-              {{ showToken ? "隐藏" : "显示" }}
+              {{ showToken ? t("common.hide") : t("common.show") }}
             </button>
           </div>
           <div style="margin-top: 6px">
-            <label class="field-label">凭证保留策略（Token / MQTT 密码）</label>
+            <label class="field-label">{{ t("nodeForm.credStorage") }}</label>
             <select v-model="formTokenStorage" class="select">
-              <option value="memory">仅当前页面内存（默认，刷新后清除）</option>
-              <option value="session">当前标签页 sessionStorage（刷新保留，关闭标签页清除）</option>
-              <option value="local">本地持久化 localStorage（明文保存，长期记住）</option>
+              <option value="memory">{{ t("nodeForm.storageMemory") }}</option>
+              <option value="session">{{ t("nodeForm.storageSession") }}</option>
+              <option value="local">{{ t("nodeForm.storageLocal") }}</option>
             </select>
           </div>
           <div v-if="formTokenStorage === 'local'" class="warn-banner" style="margin-top: 6px">
-            安全提示：Token 与 MQTT Broker 密码将以明文持久化在浏览器 localStorage 中，同源脚本或可访问本机浏览器配置的环境均可读取，请勿在公共或共享设备上启用。
+            {{ t("nodeForm.storageLocalWarn") }}
           </div>
         </div>
       </div>
 
       <div class="modal-actions">
-        <button class="btn" type="button" @click="close">取消</button>
-        <button class="btn btn-primary" type="submit">保存</button>
+        <button class="btn" type="button" @click="close">{{ t("common.cancel") }}</button>
+        <button class="btn btn-primary" type="submit">{{ t("common.save") }}</button>
       </div>
     </form>
   </div>

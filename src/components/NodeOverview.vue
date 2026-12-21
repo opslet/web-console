@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import {
   connectAllNodes,
   connectNodeInteractive,
@@ -17,8 +18,9 @@ import {
   useNodeStore,
 } from "../stores/nodeStore.ts";
 import { showToast } from "../stores/uiStore.ts";
-import { formatBytes } from "../utils/format.ts";
+import { formatBytes, formatNodeStatus } from "../utils/format.ts";
 
+const { locale, t } = useI18n();
 const { nodes, runtimes, selectedNode, selectedRuntime, onlineCount } = useNodeStore();
 
 const overviewMode = ref<"single" | "fleet">(selectedNode.value ? "single" : "fleet");
@@ -46,6 +48,10 @@ watch(
     }
   },
 );
+
+watch(locale, () => {
+  actionMsg.value = "";
+});
 
 function formatUptime(sec?: number): string {
   if (sec === undefined || sec < 0) return "-";
@@ -94,16 +100,7 @@ const fleetStats = computed(() => {
 });
 
 function statusLabel(status?: string): string {
-  switch (status) {
-    case "connected":
-      return "在线";
-    case "connecting":
-      return "连接中";
-    case "error":
-      return "异常";
-    default:
-      return "离线";
-  }
+  return formatNodeStatus(status);
 }
 
 function statusBadgeClass(status?: string): string {
@@ -134,12 +131,12 @@ async function handleRefresh(): Promise<void> {
   try {
     await refreshNodeInfo(targetId);
     if (selectedNode.value?.id === targetId) {
-      actionMsg.value = "节点信息已刷新";
+      actionMsg.value = t("overview.refreshed");
     }
-    showToast("节点信息已刷新", "success");
+    showToast(t("overview.refreshed"), "success");
   } catch (err) {
     if (selectedNode.value?.id === targetId) {
-      actionMsg.value = `刷新失败: ${(err as Error).message}`;
+      actionMsg.value = t("overview.refreshFailed", { msg: (err as Error).message });
     }
   } finally {
     setNodeBusy(targetId, false);
@@ -154,11 +151,11 @@ async function handlePing(): Promise<void> {
   try {
     await pingNode(targetId);
     if (selectedNode.value?.id === targetId) {
-      actionMsg.value = `Ping 成功 (${selectedRuntime.value?.rttMs ?? 0} ms)`;
+      actionMsg.value = t("overview.pingOk", { rtt: selectedRuntime.value?.rttMs ?? 0 });
     }
   } catch (err) {
     if (selectedNode.value?.id === targetId) {
-      actionMsg.value = `Ping 失败: ${(err as Error).message}`;
+      actionMsg.value = t("overview.pingFailed", { msg: (err as Error).message });
     }
   } finally {
     setNodeBusy(targetId, false);
@@ -186,7 +183,7 @@ async function handleRefreshAllOnline(): Promise<void> {
   refreshingFleet.value = true;
   try {
     await refreshAllOnlineNodes();
-    showToast("已刷新全部在线节点信息", "success");
+    showToast(t("overview.refreshedAllToast"), "success");
   } finally {
     refreshingFleet.value = false;
   }
@@ -209,14 +206,14 @@ function inspectNode(nodeId: string): void {
           :class="{ active: overviewMode === 'single' }"
           @click="overviewMode = 'single'"
         >
-          当前节点详情 ({{ selectedNode.name }})
+          {{ t("overview.singleTab", { name: selectedNode.name }) }}
         </button>
         <button
           class="tab-btn"
           :class="{ active: overviewMode === 'fleet' }"
           @click="overviewMode = 'fleet'"
         >
-          全部节点总览
+          {{ t("overview.fleetTab") }}
           <span class="badge badge-blue">{{ onlineCount }}/{{ nodes.length }}</span>
         </button>
       </div>
@@ -226,7 +223,7 @@ function inspectNode(nodeId: string): void {
     <template v-if="overviewMode === 'single' && selectedNode && selectedRuntime">
       <div class="card">
         <div class="card-title">
-          <span>节点连接状态与基本信息</span>
+          <span>{{ t("overview.nodeStatusTitle") }}</span>
           <div class="toolbar-row">
             <span v-if="actionMsg" style="font-size: 12px; color: var(--text-secondary)">
               {{ actionMsg }}
@@ -237,7 +234,7 @@ function inspectNode(nodeId: string): void {
               :disabled="busy"
               @click="handlePing"
             >
-              Ping 测速
+              {{ t("overview.ping") }}
             </button>
             <button
               v-if="selectedRuntime.status === 'connected'"
@@ -245,14 +242,14 @@ function inspectNode(nodeId: string): void {
               :disabled="busy"
               @click="handleRefresh"
             >
-              刷新 sys.info
+              {{ t("overview.refreshInfo") }}
             </button>
             <button
               v-if="selectedRuntime.status === 'connected' || selectedRuntime.status === 'connecting'"
               class="btn btn-sm btn-danger-soft"
               @click="disconnectNode(selectedNode.id)"
             >
-              {{ selectedRuntime.status === "connecting" ? "取消连接" : "断开连接" }}
+              {{ selectedRuntime.status === "connecting" ? t("common.cancelConnect") : t("common.disconnect") }}
             </button>
             <button
               v-else
@@ -260,69 +257,72 @@ function inspectNode(nodeId: string): void {
               :disabled="busy"
               @click="handleConnect()"
             >
-              立即连接
+              {{ t("common.connect") }}
             </button>
           </div>
         </div>
 
         <div class="kv-grid">
           <div class="kv-item">
-            <div class="kv-label">节点标识 (node_id)</div>
+            <div class="kv-label">{{ t("overview.nodeId") }}</div>
             <div class="kv-value mono">{{ selectedRuntime.info?.node_id ?? "-" }}</div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">主机名 (hostname)</div>
+            <div class="kv-label">{{ t("overview.hostname") }}</div>
             <div class="kv-value mono">{{ selectedRuntime.info?.hostname ?? "-" }}</div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">系统 / 架构 (os / arch)</div>
+            <div class="kv-label">{{ t("overview.osArch") }}</div>
             <div class="kv-value mono">
               {{ selectedRuntime.info ? `${selectedRuntime.info.os} / ${selectedRuntime.info.arch}` : "-" }}
             </div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">Agent 版本</div>
+            <div class="kv-label">{{ t("overview.version") }}</div>
             <div class="kv-value mono">{{ selectedRuntime.info?.version ?? "-" }}</div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">当前链路 / 偏好</div>
+            <div class="kv-label">{{ t("overview.transport") }}</div>
             <div class="kv-value">
               <span class="badge badge-cyan">
-                {{ selectedRuntime.activeTransport?.toUpperCase() ?? "未连接" }}
+                {{ selectedRuntime.activeTransport?.toUpperCase() ?? t("overview.notConnected") }}
               </span>
               <span style="margin-left: 6px; color: var(--text-muted); font-size: 12px">
-                (偏好: {{ selectedNode.preferTransport }})
+                ({{ t("overview.pref", { pref: selectedNode.preferTransport }) }})
               </span>
             </div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">往返延迟 (RTT)</div>
+            <div class="kv-label">{{ t("overview.rtt") }}</div>
             <div class="kv-value mono">
               {{ selectedRuntime.rttMs !== undefined ? `${selectedRuntime.rttMs} ms` : "-" }}
             </div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">Agent 运行时间 (uptime)</div>
+            <div class="kv-label">{{ t("overview.uptime") }}</div>
             <div class="kv-value mono">{{ formatUptime(selectedRuntime.info?.uptime_sec) }}</div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">默认工作目录 (cwd)</div>
+            <div class="kv-label">{{ t("overview.cwd") }}</div>
             <div class="kv-value mono">{{ selectedRuntime.info?.cwd ?? selectedRuntime.cwd }}</div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">活跃任务 / 传输（远端）</div>
+            <div class="kv-label">{{ t("overview.remoteActive") }}</div>
             <div class="kv-value mono">
               {{
                 selectedRuntime.info
-                  ? `${selectedRuntime.info.active_tasks} 任务 / ${selectedRuntime.info.active_xfers} 传输`
+                  ? t("overview.tasksAndXfers", {
+                      tasks: selectedRuntime.info.active_tasks,
+                      xfers: selectedRuntime.info.active_xfers,
+                    })
                   : "-"
               }}
             </div>
           </div>
           <div class="kv-item">
-            <div class="kv-label">活跃任务 / 传输（本控制台）</div>
+            <div class="kv-label">{{ t("overview.localActive") }}</div>
             <div class="kv-value mono">
-              {{ localActiveTasks }} 任务 / {{ localActiveXfers }} 传输
+              {{ t("overview.tasksAndXfers", { tasks: localActiveTasks, xfers: localActiveXfers }) }}
             </div>
           </div>
         </div>
@@ -330,7 +330,7 @@ function inspectNode(nodeId: string): void {
 
       <div class="card">
         <div class="card-title">
-          <span>编译期裁剪能力位 (caps) 与资源上限 (limits)</span>
+          <span>{{ t("overview.capsLimitsTitle") }}</span>
         </div>
 
         <div v-if="selectedRuntime.info" style="display: flex; flex-direction: column; gap: 12px">
@@ -344,32 +344,32 @@ function inspectNode(nodeId: string): void {
               {{ cap }}
             </span>
             <span v-if="selectedRuntime.info.caps.length === 0" style="color: var(--text-muted)">
-              无上报能力位
+              {{ t("overview.noCaps") }}
             </span>
           </div>
 
           <div class="kv-grid">
             <div class="kv-item">
-              <div class="kv-label">最大并发命令槽位 (max_tasks)</div>
+              <div class="kv-label">{{ t("overview.maxTasks") }}</div>
               <div class="kv-value mono">{{ selectedRuntime.info.limits.max_tasks }}</div>
             </div>
             <div class="kv-item">
-              <div class="kv-label">最大并发传输槽位 (max_xfers)</div>
+              <div class="kv-label">{{ t("overview.maxXfers") }}</div>
               <div class="kv-value mono">{{ selectedRuntime.info.limits.max_xfers }}</div>
             </div>
             <div class="kv-item">
-              <div class="kv-label">协商分片大小 (chunk_size)</div>
+              <div class="kv-label">{{ t("overview.chunkSize") }}</div>
               <div class="kv-value mono">{{ formatBytes(selectedRuntime.info.limits.chunk_size) }}</div>
             </div>
             <div class="kv-item">
-              <div class="kv-label">滑动窗口 (window)</div>
-              <div class="kv-value mono">{{ selectedRuntime.info.limits.window }} 帧</div>
+              <div class="kv-label">{{ t("overview.window") }}</div>
+              <div class="kv-value mono">{{ t("overview.frames", { n: selectedRuntime.info.limits.window }) }}</div>
             </div>
           </div>
         </div>
 
         <div v-else style="color: var(--text-muted)">
-          请先连接节点以获取 <code class="mono">sys.info</code> 能力位与资源限制信息。
+          {{ t("overview.connectToLoadInfo") }}
         </div>
       </div>
     </template>
@@ -379,13 +379,15 @@ function inspectNode(nodeId: string): void {
       <div class="card">
         <div class="card-title" style="flex-wrap: wrap">
           <div class="toolbar-row" style="flex-wrap: wrap">
-            <span>全部节点运行状态总表</span>
-            <span class="badge">总计 {{ fleetStats.total }}</span>
-            <span class="badge badge-green">在线 {{ fleetStats.online }}</span>
-            <span class="badge">离线 {{ fleetStats.offline }}</span>
-            <span v-if="fleetStats.error > 0" class="badge badge-red">异常 {{ fleetStats.error }}</span>
+            <span>{{ t("overview.fleetTitle") }}</span>
+            <span class="badge">{{ t("overview.total", { count: fleetStats.total }) }}</span>
+            <span class="badge badge-green">{{ t("overview.onlineCount", { count: fleetStats.online }) }}</span>
+            <span class="badge">{{ t("overview.offlineCount", { count: fleetStats.offline }) }}</span>
+            <span v-if="fleetStats.error > 0" class="badge badge-red">
+              {{ t("overview.errorCount", { count: fleetStats.error }) }}
+            </span>
             <span v-if="fleetStats.tasks + fleetStats.xfers > 0" class="badge badge-blue">
-              本地活跃 {{ fleetStats.tasks }} 任务 / {{ fleetStats.xfers }} 传输
+              {{ t("overview.localActiveBadge", { tasks: fleetStats.tasks, xfers: fleetStats.xfers }) }}
             </span>
           </div>
 
@@ -395,43 +397,43 @@ function inspectNode(nodeId: string): void {
               :disabled="refreshingFleet || fleetStats.online === 0"
               @click="handleRefreshAllOnline"
             >
-              {{ refreshingFleet ? "刷新中..." : "刷新全部在线" }}
+              {{ refreshingFleet ? t("overview.refreshing") : t("overview.refreshAllOnline") }}
             </button>
             <button
               class="btn btn-sm"
               :disabled="nodes.length === 0"
               @click="connectAllNodes"
             >
-              全部连接
+              {{ t("sidebar.connectAll") }}
             </button>
             <button
               class="btn btn-sm"
               :disabled="fleetStats.activeConns === 0"
               @click="disconnectAllNodes"
             >
-              全部断开
+              {{ t("sidebar.disconnectAll") }}
             </button>
           </div>
         </div>
 
         <div v-if="nodes.length === 0" class="empty-state" style="padding: 28px">
-          尚未配置受控节点，请在左侧边栏点击 “+ 添加节点”。
+          {{ t("overview.emptyFleet") }}
         </div>
 
         <div v-else class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>节点</th>
-                <th>分组</th>
-                <th>状态</th>
-                <th>通道</th>
-                <th>系统 / 架构</th>
-                <th>版本</th>
-                <th>RTT</th>
-                <th>活跃任务 / 传输</th>
-                <th>异常信息</th>
-                <th>操作</th>
+                <th>{{ t("overview.colNode") }}</th>
+                <th>{{ t("overview.colGroup") }}</th>
+                <th>{{ t("overview.colStatus") }}</th>
+                <th>{{ t("overview.colTransport") }}</th>
+                <th>{{ t("overview.colOsArch") }}</th>
+                <th>{{ t("overview.colVersion") }}</th>
+                <th>{{ t("overview.colRtt") }}</th>
+                <th>{{ t("overview.colActive") }}</th>
+                <th>{{ t("overview.colError") }}</th>
+                <th>{{ t("overview.colActions") }}</th>
               </tr>
             </thead>
             <tbody>
@@ -496,7 +498,7 @@ function inspectNode(nodeId: string): void {
                       class="btn btn-sm btn-danger-soft"
                       @click="disconnectNode(node.id)"
                     >
-                      断开
+                      {{ t("common.disconnect") }}
                     </button>
                     <button
                       v-else
@@ -504,9 +506,9 @@ function inspectNode(nodeId: string): void {
                       :disabled="busyNodeIds.has(node.id)"
                       @click="handleConnect(node.id)"
                     >
-                      连接
+                      {{ t("common.connect") }}
                     </button>
-                    <button class="btn btn-sm" @click="inspectNode(node.id)">详情</button>
+                    <button class="btn btn-sm" @click="inspectNode(node.id)">{{ t("overview.details") }}</button>
                   </div>
                 </td>
               </tr>

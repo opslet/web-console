@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
 import { ref } from "vue";
+import { t } from "../i18n/index.ts";
 import type { TokenStorageMode } from "./nodeTypes.ts";
 
 export interface ToastItem {
@@ -110,9 +111,9 @@ export function requestConfirm(opts: {
   }
   return new Promise<boolean>((resolve) => {
     confirmState.value = {
-      title: opts.title ?? "请确认",
+      title: opts.title ?? t("common.confirmTitle"),
       message: opts.message,
-      confirmLabel: opts.confirmLabel ?? "确定",
+      confirmLabel: opts.confirmLabel ?? t("common.confirm"),
       danger: opts.danger ?? false,
       resolve,
     };
@@ -161,13 +162,13 @@ export function toggleSidebar(): void {
   sidebarCollapsed.value = !sidebarCollapsed.value;
 }
 
-export async function copyToClipboard(text: string, okMsg = "已复制到剪贴板"): Promise<boolean> {
+export async function copyToClipboard(text: string, okMsg?: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
-    showToast(okMsg, "success");
+    showToast(okMsg ?? t("common.copied"), "success");
     return true;
   } catch {
-    showToast("浏览器禁止剪贴板写入，请手动复制", "warn");
+    showToast(t("common.clipboardBlocked"), "warn");
     return false;
   }
 }

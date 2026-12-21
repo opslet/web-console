@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onDeactivated, ref, watch } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import {
   addSnippet,
   type CommandSnippet,
@@ -11,6 +12,8 @@ import {
   useSnippetStore,
 } from "../stores/snippetStore.ts";
 import { pushEscapeHandler, requestConfirm, showToast } from "../stores/uiStore.ts";
+
+const { t } = useI18n();
 
 defineProps<{
   disabled?: boolean;
@@ -65,14 +68,14 @@ function submitForm(): void {
         command: formCommand.value,
         isScript: formIsScript.value,
       });
-      showToast("已更新快捷指令", "success");
+      showToast(t("snippets.updatedToast"), "success");
     } else {
       addSnippet({
         name: formName.value,
         command: formCommand.value,
         isScript: formIsScript.value,
       });
-      showToast("已添加快捷指令", "success");
+      showToast(t("snippets.addedToast"), "success");
     }
     resetForm();
   } catch (err) {
@@ -82,15 +85,15 @@ function submitForm(): void {
 
 async function handleDelete(s: CommandSnippet): Promise<void> {
   const ok = await requestConfirm({
-    title: "删除快捷指令",
-    message: `确定删除快捷指令 “${s.name}”？`,
-    confirmLabel: "删除",
+    title: t("snippets.deleteTitle"),
+    message: t("snippets.deleteConfirm", { name: s.name }),
+    confirmLabel: t("common.delete"),
     danger: true,
   });
   if (!ok) return;
   removeSnippet(s.id);
   if (editingId.value === s.id) resetForm();
-  showToast("已删除快捷指令", "info");
+  showToast(t("snippets.deletedToast"), "info");
 }
 
 let removeEscape: (() => void) | null = null;
@@ -120,7 +123,7 @@ onBeforeUnmount(detachEscape);
 <template>
   <div class="toolbar-row" style="flex-wrap: wrap; gap: 6px">
     <button class="pill" type="button" @click="openModal">
-      快捷指令 ({{ snippets.length }})
+      {{ t("snippets.button", { count: snippets.length }) }}
     </button>
 
     <template v-for="s in snippets" :key="s.id">
@@ -128,7 +131,7 @@ onBeforeUnmount(detachEscape);
         <button
           type="button"
           style="background: none; border: none; padding: 0; color: var(--text-primary); font-size: 11.5px"
-          :title="`点击填入：${s.command}`"
+          :title="t('snippets.fillTitle', { cmd: s.command })"
           @click="emit('fill', s)"
         >
           {{ s.name }}
@@ -137,7 +140,7 @@ onBeforeUnmount(detachEscape);
           type="button"
           :disabled="disabled"
           style="background: none; border: none; padding: 0 2px; color: var(--accent); font-size: 11px"
-          title="直接执行"
+          :title="t('snippets.runTitle')"
           @click="emit('run', s)"
         >
           ▶
@@ -148,7 +151,7 @@ onBeforeUnmount(detachEscape);
     <div v-if="showModal" class="modal-backdrop" @click.self="closeModal">
       <div class="modal-box" style="max-width: 580px; max-height: 85vh; overflow-y: auto">
         <div class="card-title" style="margin: 0">
-          <span>快捷指令模板管理</span>
+          <span>{{ t("snippets.modalTitle") }}</span>
           <button class="btn btn-sm btn-icon" type="button" @click="closeModal">×</button>
         </div>
 
@@ -159,43 +162,43 @@ onBeforeUnmount(detachEscape);
             <input
               v-model="formName"
               class="input"
-              placeholder="模板名称，如：查看磁盘与负载"
+              :placeholder="t('snippets.namePlaceholder')"
             />
             <label class="checkbox-label" style="white-space: nowrap">
               <input v-model="formIsScript" type="checkbox" />
-              <span>多行脚本</span>
+              <span>{{ t("snippets.isScript") }}</span>
             </label>
           </div>
           <textarea
             v-model="formCommand"
             class="textarea mono"
             :rows="formIsScript ? 4 : 2"
-            placeholder="输入命令或脚本内容..."
+            :placeholder="t('snippets.cmdPlaceholder')"
           />
           <div class="toolbar-row" style="justify-content: flex-end">
             <button v-if="editingId" class="btn btn-sm" type="button" @click="resetForm">
-              取消编辑
+              {{ t("snippets.cancelEdit") }}
             </button>
             <button
               class="btn btn-sm btn-primary"
               type="submit"
               :disabled="!formName.trim() || !formCommand.trim()"
             >
-              {{ editingId ? "保存修改" : "添加模板" }}
+              {{ editingId ? t("snippets.saveChanges") : t("snippets.addSnippet") }}
             </button>
           </div>
         </form>
 
         <div style="border-top: 1px solid var(--border); padding-top: 10px">
           <div v-if="snippets.length === 0" class="empty-state" style="padding: 18px">
-            暂无快捷指令模板，可在上方添加常用命令或脚本。
+            {{ t("snippets.empty") }}
           </div>
           <div v-else style="display: flex; flex-direction: column; gap: 6px">
             <div v-for="s in snippets" :key="s.id" class="kv-item">
               <div class="toolbar-row" style="justify-content: space-between; margin-bottom: 4px">
                 <div class="toolbar-row">
                   <strong>{{ s.name }}</strong>
-                  <span class="badge">{{ s.isScript ? "脚本" : "单行" }}</span>
+                  <span class="badge">{{ s.isScript ? t("snippets.badgeScript") : t("snippets.badgeLine") }}</span>
                 </div>
                 <div class="toolbar-row">
                   <button
@@ -203,7 +206,7 @@ onBeforeUnmount(detachEscape);
                     type="button"
                     @click="emit('fill', s); closeModal()"
                   >
-                    填入
+                    {{ t("exec.fill") }}
                   </button>
                   <button
                     class="btn btn-sm btn-primary"
@@ -211,15 +214,15 @@ onBeforeUnmount(detachEscape);
                     :disabled="disabled"
                     @click="emit('run', s); closeModal()"
                   >
-                    执行
+                    {{ t("exec.run") }}
                   </button>
-                  <button class="btn btn-sm" type="button" @click="startEdit(s)">编辑</button>
+                  <button class="btn btn-sm" type="button" @click="startEdit(s)">{{ t("common.edit") }}</button>
                   <button
                     class="btn btn-sm btn-danger-soft"
                     type="button"
                     @click="handleDelete(s)"
                   >
-                    删除
+                    {{ t("common.delete") }}
                   </button>
                 </div>
               </div>

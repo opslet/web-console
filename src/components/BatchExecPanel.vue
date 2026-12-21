@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import {
   type BatchExecRecord,
   type BatchNodeResult,
@@ -16,13 +17,14 @@ import type { CommandSnippet } from "../stores/snippetStore.ts";
 import { copyToClipboard, showToast } from "../stores/uiStore.ts";
 import { parseAnsiText, stripAnsi } from "../utils/ansi.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
-import { formatTime } from "../utils/format.ts";
+import { formatNodeStatus, formatTime } from "../utils/format.ts";
 import SnippetBar from "./SnippetBar.vue";
 
 const emit = defineEmits<{
   jumpSingle: [nodeId: string];
 }>();
 
+const { t } = useI18n();
 const { nodes, runtimes, groups, checkedNodeIds, batchRecords } = useNodeStore();
 
 type ResultFilter = "all" | "failed" | "ok";
@@ -101,7 +103,10 @@ function computePreview(r: BatchNodeResult): { text: string; lines: number } {
     ? r.error
     : stripAnsi(r.stdout || r.stderr || "");
   if (!raw.trim()) {
-    return { text: r.status === "running" ? "(等待输出...)" : "(无输出)", lines: 0 };
+    return {
+      text: r.status === "running" ? t("exec.waitingOutput") : t("exec.noOutput"),
+      lines: 0,
+    };
   }
   const allLines = raw.replace(/\r\n/g, "\n").split("\n");
   while (allLines.length > 0 && allLines[allLines.length - 1] === "") {
@@ -182,7 +187,7 @@ function copyNodeOutput(res: BatchNodeResult): void {
   if (res.stdout) parts.push(stripAnsi(res.stdout));
   if (res.stderr) parts.push(stripAnsi(res.stderr));
   if (res.error) parts.push(res.error);
-  void copyToClipboard(parts.join("\n"), `已复制 ${res.nodeName} 输出`);
+  void copyToClipboard(parts.join("\n"), t("batchExec.copiedNodeOutput", { name: res.nodeName }));
 }
 
 function handleClearHistory(): void {
@@ -196,7 +201,7 @@ function handleClearHistory(): void {
     const batchId = key.slice(0, key.indexOf(":"));
     if (!liveIds.has(batchId)) delete nodeExpandedOverrides[key];
   }
-  showToast(`已清空 ${cleared} 条批量历史`, "info");
+  showToast(t("batchExec.clearedBatchToast", { count: cleared }), "info");
 }
 
 async function runBatchSource(source: string, isScript: boolean): Promise<void> {
@@ -274,7 +279,7 @@ function exportBatchTxt(batch: BatchExecRecord): void {
   }
   const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
   triggerBlobDownload(blob, `opslet-batch-${batch.id}.txt`);
-  showToast("已导出批量执行文本报告", "success");
+  showToast(t("batchExec.exportedTxtToast"), "success");
 }
 
 function exportBatchJson(batch: BatchExecRecord): void {
@@ -299,7 +304,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   triggerBlobDownload(blob, `opslet-batch-${batch.id}.json`);
-  showToast("已导出批量执行 JSON 报告", "success");
+  showToast(t("batchExec.exportedJsonToast"), "success");
 }
 </script>
 
@@ -307,21 +312,21 @@ function exportBatchJson(batch: BatchExecRecord): void {
   <div class="exec-container">
     <div class="card" style="padding: 11px 14px">
       <div class="card-title" style="flex-wrap: wrap; margin-bottom: 7px">
-        <span>并行批量下发目标（{{ checkedNodeObjects.length }} 台已勾选）</span>
+        <span>{{ t("batchExec.targets", { count: checkedNodeObjects.length }) }}</span>
         <div class="toolbar-row" style="flex-wrap: wrap">
-          <button class="btn btn-sm" @click="selectAllOnlineForBatch">勾选全部在线节点</button>
+          <button class="btn btn-sm" @click="selectAllOnlineForBatch">{{ t("common.selectOnline") }}</button>
           <button
             class="btn btn-sm"
             @click="setCheckedNodes(nodes.map((n) => n.id))"
           >
-            全选
+            {{ t("common.selectAll") }}
           </button>
-          <button class="btn btn-sm" @click="setCheckedNodes([])">清空</button>
+          <button class="btn btn-sm" @click="setCheckedNodes([])">{{ t("common.clear") }}</button>
         </div>
       </div>
 
       <div v-if="groups.length > 0" class="group-pills" style="margin-bottom: 6px">
-        <span style="font-size: 11px; color: var(--text-muted); align-self: center">按分组勾选：</span>
+        <span style="font-size: 11px; color: var(--text-muted); align-self: center">{{ t("batchExec.byGroup") }}</span>
         <button
           v-for="g in groups"
           :key="g"
@@ -339,7 +344,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
           :key="n.id"
           class="badge"
           :class="runtimes[n.id]?.status === 'connected' ? 'badge-green' : 'badge-amber'"
-          :title="`${n.name} (${runtimes[n.id]?.status || 'disconnected'})`"
+          :title="`${n.name} (${formatNodeStatus(runtimes[n.id]?.status)})`"
         >
           {{ n.name }}
         </span>
@@ -349,7 +354,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
           type="button"
           @click="showAllTargets = true"
         >
-          + 还有 {{ hiddenTargetCount }} 台
+          {{ t("batchExec.moreTargets", { count: hiddenTargetCount }) }}
         </button>
         <button
           v-else-if="showAllTargets && checkedNodeObjects.length > MAX_VISIBLE_TARGETS"
@@ -357,10 +362,10 @@ function exportBatchJson(batch: BatchExecRecord): void {
           type="button"
           @click="showAllTargets = false"
         >
-          收起
+          {{ t("common.collapse") }}
         </button>
         <span v-if="checkedNodeObjects.length === 0" style="color: var(--text-muted)">
-          请在左侧边栏勾选至少 1 台节点，或点击上方 “勾选全部在线节点”。
+          {{ t("batchExec.noTargetsHint") }}
         </span>
       </div>
 
@@ -372,18 +377,18 @@ function exportBatchJson(batch: BatchExecRecord): void {
               :class="{ active: !batchScriptMode }"
               @click="batchScriptMode = false"
             >
-              单行命令 (Enter)
+              {{ t("exec.singleLine") }}
             </button>
             <button
               class="pill"
               :class="{ active: batchScriptMode }"
               @click="batchScriptMode = true"
             >
-              多行脚本 (Ctrl+Enter)
+              {{ t("exec.multiLine") }}
             </button>
           </div>
           <div class="toolbar-row">
-            <span style="font-size: 12px; color: var(--text-muted)">超时 (ms):</span>
+            <span style="font-size: 12px; color: var(--text-muted)">{{ t("exec.timeoutMs") }}</span>
             <input
               v-model.number="batchTimeoutMs"
               class="input mono"
@@ -404,7 +409,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
             v-if="!batchScriptMode"
             v-model="batchInput"
             class="input mono"
-            placeholder="如: uptime && df -h /"
+            :placeholder="t('batchExec.cmdPlaceholder')"
             @keydown="handleBatchKeydown"
           />
           <textarea
@@ -412,7 +417,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
             v-model="batchInput"
             class="textarea mono"
             rows="3"
-            placeholder="批量执行脚本，按 Ctrl+Enter 并行下发..."
+            :placeholder="t('batchExec.scriptPlaceholder')"
             @keydown="handleBatchKeydown"
           />
           <button
@@ -420,14 +425,14 @@ function exportBatchJson(batch: BatchExecRecord): void {
             class="btn btn-danger"
             @click="handleCancelBatch(activeBatchId)"
           >
-            停止全部
+            {{ t("batchExec.stopAll") }}
           </button>
           <button
             class="btn btn-primary"
             :disabled="batchRunning || !batchInput.trim() || checkedNodeIds.length === 0"
             @click="submitBatchExec"
           >
-            {{ batchRunning ? "执行中..." : `并行下发 (${checkedNodeIds.length})` }}
+            {{ batchRunning ? t("batchExec.running") : t("batchExec.runBatch", { count: checkedNodeIds.length }) }}
           </button>
         </div>
       </div>
@@ -439,14 +444,14 @@ function exportBatchJson(batch: BatchExecRecord): void {
       style="justify-content: space-between; flex-wrap: wrap"
     >
       <div class="toolbar-row">
-        <span style="font-size: 12px; color: var(--text-muted)">视图：</span>
+        <span style="font-size: 12px; color: var(--text-muted)">{{ t("batchExec.view") }}</span>
         <button
           class="pill"
           :class="{ active: batchViewMode === 'list' }"
           type="button"
           @click="batchViewMode = 'list'"
         >
-          紧凑列表
+          {{ t("batchExec.viewList") }}
         </button>
         <button
           class="pill"
@@ -454,20 +459,20 @@ function exportBatchJson(batch: BatchExecRecord): void {
           type="button"
           @click="batchViewMode = 'grid'"
         >
-          并排网格
+          {{ t("batchExec.viewGrid") }}
         </button>
       </div>
 
       <div class="toolbar-row" style="flex-wrap: wrap">
-        <span style="font-size: 12px; color: var(--text-muted)">结果筛选：</span>
+        <span style="font-size: 12px; color: var(--text-muted)">{{ t("batchExec.filter") }}</span>
         <button class="pill" :class="{ active: resultFilter === 'all' }" @click="resultFilter = 'all'">
-          全部
+          {{ t("common.all") }}
         </button>
         <button class="pill" :class="{ active: resultFilter === 'failed' }" @click="resultFilter = 'failed'">
-          仅看失败
+          {{ t("batchExec.filterFailed") }}
         </button>
         <button class="pill" :class="{ active: resultFilter === 'ok' }" @click="resultFilter = 'ok'">
-          仅看成功
+          {{ t("batchExec.filterOk") }}
         </button>
         <button
           class="btn btn-sm"
@@ -475,14 +480,14 @@ function exportBatchJson(batch: BatchExecRecord): void {
           :disabled="!hasCompletedBatches"
           @click="handleClearHistory"
         >
-          清空历史
+          {{ t("exec.clearHistory") }}
         </button>
       </div>
     </div>
 
     <div class="term-feed">
       <div v-if="batchRecords.length === 0" class="card empty-state">
-        暂无批量执行记录
+        {{ t("batchExec.empty") }}
       </div>
 
       <div
@@ -502,7 +507,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
             <button
               class="btn btn-sm btn-icon"
               type="button"
-              :title="isBatchExpanded(batch.id, batchIdx) ? '折叠此批次' : '展开此批次'"
+              :title="isBatchExpanded(batch.id, batchIdx) ? t('batchExec.collapseBatch') : t('batchExec.expandBatch')"
               @click="toggleBatchExpanded(batch.id, batchIdx)"
             >
               {{ isBatchExpanded(batch.id, batchIdx) ? "▾" : "▸" }}
@@ -510,12 +515,12 @@ function exportBatchJson(batch: BatchExecRecord): void {
             <span class="mono" style="font-size: 13px; overflow: hidden; text-overflow: ellipsis">
               $ {{ batch.command }}
             </span>
-            <span class="badge badge-green">成功 {{ batchViewMap[batch.id].summary.ok }}</span>
+            <span class="badge badge-green">{{ t("batchExec.okCount", { count: batchViewMap[batch.id].summary.ok }) }}</span>
             <span v-if="batchViewMap[batch.id].summary.fail > 0" class="badge badge-red">
-              失败 {{ batchViewMap[batch.id].summary.fail }}
+              {{ t("batchExec.failCount", { count: batchViewMap[batch.id].summary.fail }) }}
             </span>
             <span v-if="batchViewMap[batch.id].summary.running > 0" class="badge badge-blue">
-              运行中 {{ batchViewMap[batch.id].summary.running }}
+              {{ t("batchExec.runningCount", { count: batchViewMap[batch.id].summary.running }) }}
             </span>
           </div>
           <div class="toolbar-row" style="flex-wrap: wrap">
@@ -529,20 +534,20 @@ function exportBatchJson(batch: BatchExecRecord): void {
               type="button"
               @click="toggleAllNodesInBatch(batch)"
             >
-              {{ areAllNodesExpanded(batch) ? "全部收起" : "全部展开" }}
+              {{ areAllNodesExpanded(batch) ? t("batchExec.collapseAll") : t("batchExec.expandAll") }}
             </button>
             <button class="btn btn-sm" type="button" @click="exportBatchTxt(batch)">
-              导出 TXT
+              {{ t("batchExec.exportTxt") }}
             </button>
             <button class="btn btn-sm" type="button" @click="exportBatchJson(batch)">
-              导出 JSON
+              {{ t("batchExec.exportJson") }}
             </button>
             <button
               v-if="batchViewMap[batch.id].summary.running > 0"
               class="btn btn-sm btn-danger"
               @click="handleCancelBatch(batch.id)"
             >
-              停止全部
+              {{ t("batchExec.stopAll") }}
             </button>
             <span style="font-size: 11px; color: var(--text-muted)">{{ formatTime(batch.startedAt) }}</span>
           </div>
@@ -553,7 +558,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
             v-if="batchViewMap[batch.id].filtered.length === 0"
             style="font-size: 12px; color: var(--text-muted); padding: 8px 0"
           >
-            当前筛选条件下无匹配节点结果
+            {{ t("batchExec.noFilterMatch") }}
           </div>
 
           <!-- Compact List View -->
@@ -571,7 +576,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
                   <button
                     type="button"
                     style="background: none; border: none; padding: 0; font-weight: 700; color: var(--term-stdout)"
-                    title="切换到该单节点终端"
+                    :title="t('batchExec.jumpSingleTitle')"
                     @click.stop="emit('jumpSingle', res.nodeId)"
                   >
                     {{ res.nodeName }} ↗
@@ -588,13 +593,13 @@ function exportBatchJson(batch: BatchExecRecord): void {
                   >
                     {{
                       res.status === "running"
-                        ? "运行中"
+                        ? t("common.running")
                         : res.status === "error"
-                          ? "错误"
+                          ? t("common.error")
                           : `exit ${res.exitCode}`
                     }}
                   </span>
-                  <span v-if="res.truncated" class="badge badge-amber">已截断</span>
+                  <span v-if="res.truncated" class="badge badge-amber">{{ t("batchExec.truncated") }}</span>
                 </div>
 
                 <span v-if="!isNodeExpanded(batch, res)" class="batch-preview">
@@ -606,7 +611,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
                     v-if="!isNodeExpanded(batch, res) && (batchViewMap[batch.id].previews[res.nodeId]?.lines ?? 0) > 1"
                     style="font-size: 11px; color: var(--text-muted)"
                   >
-                    {{ batchViewMap[batch.id].previews[res.nodeId]?.lines }} 行
+                    {{ t("batchExec.lines", { count: batchViewMap[batch.id].previews[res.nodeId]?.lines ?? 0 }) }}
                   </span>
                   <span v-if="res.durationMs !== undefined" style="font-size: 11px; color: var(--text-muted)">
                     {{ res.durationMs }} ms
@@ -614,10 +619,10 @@ function exportBatchJson(batch: BatchExecRecord): void {
                   <button
                     class="btn btn-sm"
                     type="button"
-                    title="复制该节点输出"
+                    :title="t('batchExec.copyNodeOutputTitle')"
                     @click.stop="copyNodeOutput(res)"
                   >
-                    复制
+                    {{ t("common.copy") }}
                   </button>
                 </div>
               </div>
@@ -626,7 +631,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
                 v-if="isNodeExpanded(batch, res)"
                 class="term-output nowrap"
                 style="max-height: 280px"
-              ><span v-if="res.stdout" v-memo="[res.stdout]" class="seg-stdout"><template v-for="(run, idx) in parseAnsiText(res.stdout)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.stderr" v-memo="[res.stderr]" class="seg-stderr"><template v-for="(run, idx) in parseAnsiText(res.stderr)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.error" class="seg-stderr">{{ res.error }}</span><span v-if="!res.stdout && !res.stderr && !res.error" style="color: var(--text-muted)">{{ res.status === "running" ? "(等待输出...)" : "(无输出)" }}</span></pre>
+              ><span v-if="res.stdout" v-memo="[res.stdout]" class="seg-stdout"><template v-for="(run, idx) in parseAnsiText(res.stdout)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.stderr" v-memo="[res.stderr]" class="seg-stderr"><template v-for="(run, idx) in parseAnsiText(res.stderr)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.error" class="seg-stderr">{{ res.error }}</span><span v-if="!res.stdout && !res.stderr && !res.error" style="color: var(--text-muted)">{{ res.status === "running" ? t("exec.waitingOutput") : t("exec.noOutput") }}</span></pre>
             </div>
           </div>
 
@@ -637,7 +642,7 @@ function exportBatchJson(batch: BatchExecRecord): void {
                 <button
                   type="button"
                   style="background: none; border: none; padding: 0; font-weight: 700; color: var(--term-stdout)"
-                  title="切换到该单节点终端"
+                  :title="t('batchExec.jumpSingleTitle')"
                   @click="emit('jumpSingle', res.nodeId)"
                 >
                   {{ res.nodeName }} ↗
@@ -655,27 +660,27 @@ function exportBatchJson(batch: BatchExecRecord): void {
                   >
                     {{
                       res.status === "running"
-                        ? "运行中"
+                        ? t("common.running")
                         : res.status === "error"
-                          ? "错误"
+                          ? t("common.error")
                           : `exit ${res.exitCode}`
                     }}
                   </span>
-                  <span v-if="res.truncated" class="badge badge-amber">已截断</span>
+                  <span v-if="res.truncated" class="badge badge-amber">{{ t("batchExec.truncated") }}</span>
                   <span v-if="res.durationMs !== undefined" style="font-size: 11px; color: var(--text-muted)">
                     {{ res.durationMs }} ms
                   </span>
                   <button
                     class="btn btn-sm"
                     type="button"
-                    title="复制该节点输出"
+                    :title="t('batchExec.copyNodeOutputTitle')"
                     @click="copyNodeOutput(res)"
                   >
-                    复制
+                    {{ t("common.copy") }}
                   </button>
                 </div>
               </div>
-              <pre class="term-output nowrap" style="max-height: 220px"><span v-if="res.stdout" v-memo="[res.stdout]" class="seg-stdout"><template v-for="(run, idx) in parseAnsiText(res.stdout)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.stderr" v-memo="[res.stderr]" class="seg-stderr"><template v-for="(run, idx) in parseAnsiText(res.stderr)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.error" class="seg-stderr">{{ res.error }}</span><span v-if="!res.stdout && !res.stderr && !res.error" style="color: var(--text-muted)">{{ res.status === "running" ? "(等待输出...)" : "(无输出)" }}</span></pre>
+              <pre class="term-output nowrap" style="max-height: 220px"><span v-if="res.stdout" v-memo="[res.stdout]" class="seg-stdout"><template v-for="(run, idx) in parseAnsiText(res.stdout)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.stderr" v-memo="[res.stderr]" class="seg-stderr"><template v-for="(run, idx) in parseAnsiText(res.stderr)" :key="idx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="res.error" class="seg-stderr">{{ res.error }}</span><span v-if="!res.stdout && !res.stderr && !res.error" style="color: var(--text-muted)">{{ res.status === "running" ? t("exec.waitingOutput") : t("exec.noOutput") }}</span></pre>
             </div>
           </div>
         </template>

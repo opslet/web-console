@@ -12,6 +12,7 @@ import {
   supportsFileSystemAccess,
   type TransportPreference,
 } from "../client/nodeConnection.ts";
+import { useI18n } from "../i18n/index.ts";
 import {
   abortBatchTransfer,
   abortTransfer,
@@ -31,7 +32,7 @@ import {
 } from "../stores/nodeStore.ts";
 import { copyToClipboard, showToast } from "../stores/uiStore.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
-import { formatBytes, formatEta, formatTime } from "../utils/format.ts";
+import { formatBytes, formatEta, formatNodeStatus, formatTime } from "../utils/format.ts";
 import RemotePathPickerModal from "./RemotePathPickerModal.vue";
 
 interface NodeTransferDraft {
@@ -46,6 +47,7 @@ interface NodeTransferDraft {
   downloadError: string;
 }
 
+const { locale, t } = useI18n();
 const {
   nodes,
   runtimes,
@@ -165,18 +167,18 @@ function progressPercent(t: { phase: FileTransferRecord["phase"]; loaded: number
   return Math.min(100, Math.round((t.loaded / t.total) * 100));
 }
 
-function phaseLabel(t: { phase: FileTransferRecord["phase"]; direction?: "upload" | "download" }): string {
-  switch (t.phase) {
+function phaseLabel(rec: { phase: FileTransferRecord["phase"]; direction?: "upload" | "download" }): string {
+  switch (rec.phase) {
     case "hashing":
-      return "计算本地 SHA256";
+      return t("files.phaseHashing");
     case "transferring":
-      return t.direction === "download" ? "流式下载中" : "流式上传中";
+      return rec.direction === "download" ? t("files.phaseDownloading") : t("files.phaseUploading");
     case "verifying":
-      return "确认提交中";
+      return t("files.phaseVerifying");
     case "done":
-      return "已完成";
+      return t("files.phaseDone");
     case "error":
-      return "传输失败";
+      return t("files.phaseError");
   }
 }
 
@@ -227,7 +229,7 @@ async function handleUpload(): Promise<void> {
 
   const targetBase = resolvedUploadPath.value;
   if (!targetBase) {
-    draft.uploadError = draft.files.length > 1 ? "请输入远端目标目录" : "请输入远端目标路径";
+    draft.uploadError = draft.files.length > 1 ? t("files.errUploadDir") : t("files.errUploadPath");
     return;
   }
 
@@ -258,15 +260,14 @@ async function handleUpload(): Promise<void> {
       });
       if (rec.phase === "error" && filesToSend.length > 1 && i + 1 < filesToSend.length) {
         const msg = (rec.error || "").toLowerCase();
-        const disconnected = runtimes[nodeId]?.status === "disconnected";
+        const notConnected = runtimes[nodeId]?.status !== "connected";
         if (
-          disconnected ||
+          notConnected ||
           msg.includes("cancel") ||
           msg.includes("abort") ||
-          msg.includes("disconnected") ||
-          msg.includes("节点未连接")
+          msg.includes("disconnected")
         ) {
-          showToast(`队列上传已中止，剩余 ${filesToSend.length - i - 1} 个文件未发送`, "warn");
+          showToast(t("files.queueAborted", { remaining: filesToSend.length - i - 1 }), "warn");
           break;
         }
       }
@@ -319,7 +320,7 @@ async function handleDownload(): Promise<void> {
   if (!node || !draft || downloadingByNode[node.id]) return;
   const targetPath = resolvedDownloadPath.value;
   if (!targetPath) {
-    draft.downloadError = "请输入远端文件路径";
+    draft.downloadError = t("files.errDownloadPath");
     return;
   }
   const chosenTransport =
@@ -327,31 +328,31 @@ async function handleDownload(): Promise<void> {
   await startDownload(node.id, targetPath, chosenTransport);
 }
 
-async function handleRetryTransfer(t: FileTransferRecord): Promise<void> {
+async function handleRetryTransfer(rec: FileTransferRecord): Promise<void> {
   const node = selectedNode.value;
   if (!node) return;
-  if (t.direction === "upload") {
-    const res = await retryFailedUpload(node.id, t.id);
+  if (rec.direction === "upload") {
+    const res = await retryFailedUpload(node.id, rec.id);
     if (!res) {
-      showToast("原文件引用已失效，请重新选择文件上传", "warn");
+      showToast(t("files.retryFileLost"), "warn");
     }
   } else {
     if (downloadingByNode[node.id]) {
-      showToast("当前节点已有下载任务进行中，请等待完成或中止后再试", "warn");
+      showToast(t("files.downloadInProgress"), "warn");
       return;
     }
-    await startDownload(node.id, t.remotePath, t.transportPref);
+    await startDownload(node.id, rec.remotePath, rec.transportPref);
   }
 }
 
 function handleClearCompleted(): void {
   if (!selectedNode.value) return;
   clearCompletedTransfers(selectedNode.value.id);
-  showToast("已清空已完成的传输记录", "info");
+  showToast(t("files.clearedTransfersToast"), "info");
 }
 
 function copySha(sha: string): void {
-  void copyToClipboard(sha, "SHA-256 已复制到剪贴板");
+  void copyToClipboard(sha, t("files.copiedShaToast"));
 }
 
 /* =========================================================================
@@ -366,6 +367,14 @@ const batchModeText = ref("0644");
 const batchOverwrite = ref(true);
 const batchError = ref("");
 const batchUploading = ref(false);
+
+watch(locale, () => {
+  batchError.value = "";
+  for (const d of Object.values(drafts)) {
+    d.uploadError = "";
+    d.downloadError = "";
+  }
+});
 
 const checkedNodeObjects = computed(() =>
   nodes.value.filter((n) => checkedNodeIds.value.includes(n.id)),
@@ -407,7 +416,7 @@ async function handleBatchUpload(): Promise<void> {
   batchError.value = "";
   const target = batchRemotePath.value.trim();
   if (!target) {
-    batchError.value = "请输入远端目标路径（建议使用绝对路径，如 /tmp/app.bin）";
+    batchError.value = t("files.errBatchPath");
     return;
   }
   let modeDec: number | undefined;
@@ -456,14 +465,14 @@ const batchTransferSummaryMap = computed(() => {
           :class="{ active: transferMode === 'single' }"
           @click="transferMode = 'single'"
         >
-          单节点传输 ({{ selectedNode.name }})
+          {{ t("files.singleTab", { name: selectedNode.name }) }}
         </button>
         <button
           class="tab-btn"
           :class="{ active: transferMode === 'batch' }"
           @click="transferMode = 'batch'"
         >
-          多节点批量分发
+          {{ t("files.batchTab") }}
           <span class="badge badge-blue">{{ checkedNodeIds.length }}</span>
         </button>
       </div>
@@ -479,8 +488,8 @@ const batchTransferSummaryMap = computed(() => {
         <!-- Upload Card -->
         <div class="card">
           <div class="card-title">
-            <span>流式上传（本地 → 节点）</span>
-            <span class="badge">逐段 SHA256 校验 · 支持多文件队列</span>
+            <span>{{ t("files.uploadTitle") }}</span>
+            <span class="badge">{{ t("files.uploadBadge") }}</span>
           </div>
 
           <div class="form-grid">
@@ -502,21 +511,21 @@ const batchTransferSummaryMap = computed(() => {
               <template v-if="activeDraft.files.length === 1">
                 <div style="font-weight: 600">{{ activeDraft.files[0].name }}</div>
                 <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
-                  {{ formatBytes(activeDraft.files[0].size) }} · 点击或拖拽以更换文件
+                  {{ t("files.dropSingleHint", { size: formatBytes(activeDraft.files[0].size) }) }}
                 </div>
               </template>
               <template v-else-if="activeDraft.files.length > 1">
                 <div style="font-weight: 600">
-                  已选择 {{ activeDraft.files.length }} 个文件（总计 {{ formatBytes(totalSelectedUploadBytes) }}）
+                  {{ t("files.dropMultiCount", { count: activeDraft.files.length, size: formatBytes(totalSelectedUploadBytes) }) }}
                 </div>
                 <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
-                  将按队列依次上传到下方远端目录 · 点击或拖拽可重新选择
+                  {{ t("files.dropMultiHint") }}
                 </div>
               </template>
               <template v-else>
-                <div style="font-weight: 600">点击选择本地文件（支持多选），或拖拽至此</div>
+                <div style="font-weight: 600">{{ t("files.dropEmptyTitle") }}</div>
                 <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
-                  采用 File.slice 分片流式读取，支持大文件低内存上传
+                  {{ t("files.dropEmptyHint") }}
                 </div>
               </template>
             </div>
@@ -537,11 +546,7 @@ const batchTransferSummaryMap = computed(() => {
 
             <div>
               <label class="field-label">
-                {{
-                  activeDraft.files.length > 1
-                    ? "远端目标目录（各文件名自动拼接到该目录）"
-                    : "远端目标路径（相对路径自动基于当前 CWD 拼接）"
-                }}
+                {{ activeDraft.files.length > 1 ? t("files.uploadDirLabel") : t("files.uploadPathLabel") }}
               </label>
               <div class="toolbar-row">
                 <input
@@ -551,37 +556,37 @@ const batchTransferSummaryMap = computed(() => {
                   :placeholder="activeDraft.files.length > 1 ? '/tmp' : '/tmp/firmware.bin'"
                 />
                 <button class="btn btn-sm" type="button" @click="openPathPicker('dir')">
-                  浏览...
+                  {{ t("files.browse") }}
                 </button>
               </div>
               <div
                 v-if="activeDraft.uploadRemotePath.trim() && resolvedUploadPath !== activeDraft.uploadRemotePath.trim()"
                 style="font-size: 11px; color: var(--text-muted); margin-top: 3px"
               >
-                解析路径：<span class="mono">{{ resolvedUploadPath }}</span>
+                {{ t("files.resolvedPath") }}<span class="mono">{{ resolvedUploadPath }}</span>
               </div>
             </div>
 
             <div class="form-row">
               <div>
-                <label class="field-label">八进制权限 (mode)</label>
+                <label class="field-label">{{ t("files.mode") }}</label>
                 <input
                   v-model="activeDraft.uploadModeText"
                   class="input mono"
-                  placeholder="0644 或 0755"
+                  :placeholder="t('files.modePlaceholder')"
                 />
               </div>
               <div>
-                <label class="field-label">传输通道</label>
+                <label class="field-label">{{ t("files.transport") }}</label>
                 <select v-if="!isMqttNode" v-model="activeDraft.uploadTransport" class="select">
-                  <option value="auto">跟随节点自动选择</option>
-                  <option value="http">HTTP 分段上传 (/v1/file/upload)</option>
-                  <option value="ws">WS 分片流控 (FILE_CHUNK)</option>
+                  <option value="auto">{{ t("files.transportAuto") }}</option>
+                  <option value="http">{{ t("files.transportHttpUp") }}</option>
+                  <option value="ws">{{ t("files.transportWs") }}</option>
                 </select>
                 <input
                   v-else
                   class="input"
-                  value="MQTT 分片流控 (FILE_CHUNK, QoS 1)"
+                  :value="t('files.transportMqtt')"
                   readonly
                 />
               </div>
@@ -590,7 +595,7 @@ const batchTransferSummaryMap = computed(() => {
             <div class="toolbar-row" style="justify-content: space-between">
               <label class="checkbox-label">
                 <input v-model="activeDraft.uploadOverwrite" type="checkbox" />
-                <span>允许覆盖已存在文件 (overwrite)</span>
+                <span>{{ t("files.overwrite") }}</span>
               </label>
               <button
                 class="btn btn-primary"
@@ -599,10 +604,10 @@ const batchTransferSummaryMap = computed(() => {
               >
                 {{
                   uploading
-                    ? "上传中..."
+                    ? t("files.uploading")
                     : activeDraft.files.length > 1
-                      ? `开始上传 (${activeDraft.files.length} 个文件)`
-                      : "开始上传"
+                      ? t("files.startUploadCount", { count: activeDraft.files.length })
+                      : t("files.startUpload")
                 }}
               </button>
             </div>
@@ -614,56 +619,50 @@ const batchTransferSummaryMap = computed(() => {
         <!-- Download Card -->
         <div class="card">
           <div class="card-title">
-            <span>流式下载（节点 → 本地）</span>
-            <span class="badge">{{ canStreamToDisk ? "直写磁盘 · 支持数十 GB" : "浏览器内存模式 (≤256 MiB)" }}</span>
+            <span>{{ t("files.downloadTitle") }}</span>
+            <span class="badge">{{ canStreamToDisk ? t("files.badgeDiskStream") : t("files.badgeMemMode") }}</span>
           </div>
 
           <div class="form-grid">
             <div>
-              <label class="field-label">远端文件路径（相对路径自动基于当前 CWD 拼接）</label>
+              <label class="field-label">{{ t("files.downloadPathLabel") }}</label>
               <div class="toolbar-row">
                 <input
                   v-model="activeDraft.downloadRemotePath"
                   :list="`recent-paths-${selectedNode.id}`"
                   class="input mono"
-                  placeholder="/etc/hostname 或 /tmp/archive.tar.gz"
+                  :placeholder="t('files.downloadPathPlaceholder')"
                   @keydown.enter.prevent="handleDownload"
                 />
                 <button class="btn btn-sm" type="button" @click="openPathPicker('file')">
-                  浏览...
+                  {{ t("files.browse") }}
                 </button>
               </div>
               <div
                 v-if="activeDraft.downloadRemotePath.trim() && resolvedDownloadPath !== activeDraft.downloadRemotePath.trim()"
                 style="font-size: 11px; color: var(--text-muted); margin-top: 3px"
               >
-                解析路径：<span class="mono">{{ resolvedDownloadPath }}</span>
+                {{ t("files.resolvedPath") }}<span class="mono">{{ resolvedDownloadPath }}</span>
               </div>
             </div>
 
             <div>
-              <label class="field-label">传输通道</label>
+              <label class="field-label">{{ t("files.transport") }}</label>
               <select v-if="!isMqttNode" v-model="activeDraft.downloadTransport" class="select">
-                <option value="auto">跟随节点自动选择</option>
-                <option value="http">HTTP 原生流 (GET /v1/file)</option>
-                <option value="ws">WS 分片流控 (FILE_CHUNK)</option>
+                <option value="auto">{{ t("files.transportAuto") }}</option>
+                <option value="http">{{ t("files.transportHttpDown") }}</option>
+                <option value="ws">{{ t("files.transportWs") }}</option>
               </select>
               <input
                 v-else
                 class="input"
-                value="MQTT 分片流控 (FILE_CHUNK, QoS 1)"
+                :value="t('files.transportMqtt')"
                 readonly
               />
             </div>
 
             <div style="font-size: 12px; color: var(--text-muted); line-height: 1.55">
-              下载过程逐段校验 SHA-256 并检查源文件 <code class="mono">size</code> / <code class="mono">mtime</code> 一致性；
-              <template v-if="canStreamToDisk">
-                支持通过 File System Access API 边接收边写入本地磁盘（不受 256 MiB 内存上限限制，断线自动按段断点续传）。
-              </template>
-              <template v-else>
-                当前浏览器不支持直写磁盘 API，将使用内存缓冲下载（单文件上限 256 MiB）；大文件建议使用 Chrome/Edge（HTTPS 或 localhost）或改用 opsctl / SDK。
-              </template>
+              {{ canStreamToDisk ? t("files.downloadHintDisk") : t("files.downloadHintMem") }}
             </div>
 
             <div style="display: flex; justify-content: flex-end">
@@ -672,7 +671,7 @@ const batchTransferSummaryMap = computed(() => {
                 :disabled="downloading || !activeDraft.downloadRemotePath.trim()"
                 @click="handleDownload"
               >
-                {{ downloading ? "下载中..." : "开始下载" }}
+                {{ downloading ? t("files.downloading") : t("files.startDownload") }}
               </button>
             </div>
 
@@ -684,25 +683,25 @@ const batchTransferSummaryMap = computed(() => {
       <!-- Transfer Records -->
       <div class="card">
         <div class="card-title">
-          <span>传输任务与逐段校验记录 ({{ selectedRuntime.transfers.length }})</span>
+          <span>{{ t("files.transfersTitle", { count: selectedRuntime.transfers.length }) }}</span>
           <button
             v-if="hasCompletedTransfers"
             class="btn btn-sm"
             type="button"
             @click="handleClearCompleted"
           >
-            清空已完成
+            {{ t("files.clearDone") }}
           </button>
         </div>
 
         <div v-if="selectedRuntime.transfers.length === 0" class="empty-state" style="padding: 24px">
-          暂无文件传输任务
+          {{ t("files.noTransfers") }}
         </div>
 
         <div v-else style="display: flex; flex-direction: column; gap: 10px">
           <div
-            v-for="t in selectedRuntime.transfers"
-            :key="t.id"
+            v-for="rec in selectedRuntime.transfers"
+            :key="rec.id"
             class="kv-item"
             style="display: flex; flex-direction: column; gap: 7px"
           >
@@ -710,45 +709,45 @@ const batchTransferSummaryMap = computed(() => {
               <div class="toolbar-row">
                 <span
                   class="badge"
-                  :class="t.direction === 'upload' ? 'badge-blue' : 'badge-cyan'"
+                  :class="rec.direction === 'upload' ? 'badge-blue' : 'badge-cyan'"
                 >
-                  {{ t.direction === "upload" ? "上传" : "下载" }}
+                  {{ rec.direction === "upload" ? t("files.dirUpload") : t("files.dirDownload") }}
                 </span>
-                <strong>{{ t.fileName }}</strong>
+                <strong>{{ rec.fileName }}</strong>
                 <span class="mono" style="font-size: 12px; color: var(--text-muted)">
-                  {{ t.remotePath }}
+                  {{ rec.remotePath }}
                 </span>
-                <span v-if="t.transport" class="badge">{{ t.transport.toUpperCase() }}</span>
+                <span v-if="rec.transport" class="badge">{{ rec.transport.toUpperCase() }}</span>
               </div>
 
               <div class="toolbar-row">
                 <span
                   class="badge"
                   :class="
-                    t.phase === 'done'
+                    rec.phase === 'done'
                       ? 'badge-green'
-                      : t.phase === 'error'
+                      : rec.phase === 'error'
                         ? 'badge-red'
                         : 'badge-amber'
                   "
                 >
-                  {{ phaseLabel(t) }}
+                  {{ phaseLabel(rec) }}
                 </span>
                 <button
-                  v-if="t.phase === 'error' && (t.direction === 'download' || (t.canRetry && hasUploadFileRef(t.id)))"
+                  v-if="rec.phase === 'error' && (rec.direction === 'download' || (rec.canRetry && hasUploadFileRef(rec.id)))"
                   class="btn btn-sm"
                   type="button"
-                  :disabled="t.direction === 'download' && downloading"
-                  @click="handleRetryTransfer(t)"
+                  :disabled="rec.direction === 'download' && downloading"
+                  @click="handleRetryTransfer(rec)"
                 >
-                  重试
+                  {{ t("common.retry") }}
                 </button>
                 <button
-                  v-if="isTransferActive(t)"
+                  v-if="isTransferActive(rec)"
                   class="btn btn-sm btn-danger-soft"
-                  @click="abortTransfer(t.id)"
+                  @click="abortTransfer(rec.id)"
                 >
-                  中止
+                  {{ t("common.abort") }}
                 </button>
               </div>
             </div>
@@ -756,8 +755,8 @@ const batchTransferSummaryMap = computed(() => {
             <div class="progress-track">
               <div
                 class="progress-fill"
-                :class="{ done: t.phase === 'done', error: t.phase === 'error' }"
-                :style="{ width: `${progressPercent(t)}%` }"
+                :class="{ done: rec.phase === 'done', error: rec.phase === 'error' }"
+                :style="{ width: `${progressPercent(rec)}%` }"
               />
             </div>
 
@@ -766,32 +765,32 @@ const batchTransferSummaryMap = computed(() => {
               style="justify-content: space-between; font-size: 12px; color: var(--text-secondary); flex-wrap: wrap"
             >
               <span class="mono">
-                {{ progressPercent(t) }}% · {{ formatBytes(t.loaded) }}
-                <template v-if="t.total !== undefined"> / {{ formatBytes(t.total) }}</template>
+                {{ progressPercent(rec) }}% · {{ formatBytes(rec.loaded) }}
+                <template v-if="rec.total !== undefined"> / {{ formatBytes(rec.total) }}</template>
               </span>
               <span class="mono">
-                速率: {{ formatSpeed(t.speedBps) }}
-                <template v-if="isTransferActive(t) && formatEta(t.loaded, t.total, t.speedBps)">
-                  · {{ formatEta(t.loaded, t.total, t.speedBps) }}
+                {{ t("files.speed", { speed: formatSpeed(rec.speedBps) }) }}
+                <template v-if="isTransferActive(rec) && formatEta(rec.loaded, rec.total, rec.speedBps)">
+                  · {{ formatEta(rec.loaded, rec.total, rec.speedBps) }}
                 </template>
               </span>
             </div>
 
-            <div v-if="t.error" class="error-banner">{{ t.error }}</div>
+            <div v-if="rec.error" class="error-banner">{{ rec.error }}</div>
 
             <div
-              v-if="t.phase === 'done' && (t.verified || t.savedToDisk || t.localSha256)"
+              v-if="rec.phase === 'done' && (rec.verified || rec.savedToDisk || rec.localSha256)"
               class="toolbar-row"
               style="justify-content: space-between; flex-wrap: wrap; font-size: 11.5px"
             >
               <div class="toolbar-row" style="flex-wrap: wrap">
-                <span v-if="t.verified" class="badge badge-green">逐段 SHA-256 校验通过</span>
-                <span v-if="t.savedToDisk" class="badge badge-cyan">已直写本地磁盘</span>
-                <span v-if="t.localSha256" class="mono" style="color: var(--text-secondary); word-break: break-all">
-                  {{ t.localSha256 }}
+                <span v-if="rec.verified" class="badge badge-green">{{ t("files.verified") }}</span>
+                <span v-if="rec.savedToDisk" class="badge badge-cyan">{{ t("files.savedToDisk") }}</span>
+                <span v-if="rec.localSha256" class="mono" style="color: var(--text-secondary); word-break: break-all">
+                  {{ rec.localSha256 }}
                 </span>
               </div>
-              <button v-if="t.localSha256" class="btn btn-sm" @click="copySha(t.localSha256)">复制 SHA256</button>
+              <button v-if="rec.localSha256" class="btn btn-sm" @click="copySha(rec.localSha256)">{{ t("files.copySha") }}</button>
             </div>
           </div>
         </div>
@@ -812,16 +811,16 @@ const batchTransferSummaryMap = computed(() => {
     <template v-else>
       <div class="card">
         <div class="card-title" style="flex-wrap: wrap">
-          <span>批量文件分发目标（{{ checkedNodeObjects.length }} 台已勾选）</span>
+          <span>{{ t("files.batchTargets", { count: checkedNodeObjects.length }) }}</span>
           <div class="toolbar-row" style="flex-wrap: wrap">
-            <button class="btn btn-sm" @click="selectAllOnlineForBatch">勾选全部在线节点</button>
-            <button class="btn btn-sm" @click="setCheckedNodes(nodes.map((n) => n.id))">全选</button>
-            <button class="btn btn-sm" @click="setCheckedNodes([])">清空</button>
+            <button class="btn btn-sm" @click="selectAllOnlineForBatch">{{ t("common.selectOnline") }}</button>
+            <button class="btn btn-sm" @click="setCheckedNodes(nodes.map((n) => n.id))">{{ t("common.selectAll") }}</button>
+            <button class="btn btn-sm" @click="setCheckedNodes([])">{{ t("common.clear") }}</button>
           </div>
         </div>
 
         <div v-if="groups.length > 0" class="group-pills" style="margin-bottom: 8px">
-          <span style="font-size: 11px; color: var(--text-muted); align-self: center">按分组勾选：</span>
+          <span style="font-size: 11px; color: var(--text-muted); align-self: center">{{ t("batchExec.byGroup") }}</span>
           <button
             v-for="g in groups"
             :key="g"
@@ -840,10 +839,10 @@ const batchTransferSummaryMap = computed(() => {
             class="badge"
             :class="runtimes[n.id]?.status === 'connected' ? 'badge-green' : 'badge-amber'"
           >
-            {{ n.name }} ({{ runtimes[n.id]?.status || "disconnected" }})
+            {{ n.name }} ({{ formatNodeStatus(runtimes[n.id]?.status) }})
           </span>
           <span v-if="checkedNodeObjects.length === 0" style="color: var(--text-muted)">
-            请在左侧边栏勾选至少 1 台节点，或点击上方 “勾选全部在线节点”。
+            {{ t("batchExec.noTargetsHint") }}
           </span>
         </div>
 
@@ -865,20 +864,20 @@ const batchTransferSummaryMap = computed(() => {
             <template v-if="batchFile">
               <div style="font-weight: 600">{{ batchFile.name }}</div>
               <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
-                {{ formatBytes(batchFile.size) }} · 点击或拖拽以更换分发文件
+                {{ t("files.batchDropReplace", { size: formatBytes(batchFile.size) }) }}
               </div>
             </template>
             <template v-else>
-              <div style="font-weight: 600">选择或拖拽要并行分发的文件</div>
+              <div style="font-weight: 600">{{ t("files.batchDropTitle") }}</div>
               <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
-                同时向所有勾选节点流式上传并逐段校验 SHA-256
+                {{ t("files.batchDropHint") }}
               </div>
             </template>
           </div>
 
           <div class="form-row">
             <div>
-              <label class="field-label">远端目标路径（建议使用绝对路径）</label>
+              <label class="field-label">{{ t("files.batchPathLabel") }}</label>
               <input
                 v-model="batchRemotePath"
                 class="input mono"
@@ -886,11 +885,11 @@ const batchTransferSummaryMap = computed(() => {
               />
             </div>
             <div>
-              <label class="field-label">八进制权限 (mode)</label>
+              <label class="field-label">{{ t("files.mode") }}</label>
               <input
                 v-model="batchModeText"
                 class="input mono"
-                placeholder="0644 或 0755"
+                :placeholder="t('files.modePlaceholder')"
               />
             </div>
           </div>
@@ -898,14 +897,14 @@ const batchTransferSummaryMap = computed(() => {
           <div class="toolbar-row" style="justify-content: space-between">
             <label class="checkbox-label">
               <input v-model="batchOverwrite" type="checkbox" />
-              <span>允许覆盖已存在文件 (overwrite)</span>
+              <span>{{ t("files.overwrite") }}</span>
             </label>
             <button
               class="btn btn-primary"
               :disabled="batchUploading || !batchFile || !batchRemotePath.trim() || checkedNodeIds.length === 0"
               @click="handleBatchUpload"
             >
-              {{ batchUploading ? "分发中..." : `并行分发 (${checkedNodeIds.length} 台)` }}
+              {{ batchUploading ? t("files.batchUploading") : t("files.batchStart", { count: checkedNodeIds.length }) }}
             </button>
           </div>
 
@@ -915,11 +914,11 @@ const batchTransferSummaryMap = computed(() => {
 
       <div class="card">
         <div class="card-title">
-          <span>批量分发记录 ({{ batchTransfers.length }})</span>
+          <span>{{ t("files.batchRecords", { count: batchTransfers.length }) }}</span>
         </div>
 
         <div v-if="batchTransfers.length === 0" class="empty-state" style="padding: 24px">
-          暂无批量文件分发记录
+          {{ t("files.batchEmpty") }}
         </div>
 
         <div v-else style="display: flex; flex-direction: column; gap: 12px">
@@ -929,12 +928,12 @@ const batchTransferSummaryMap = computed(() => {
                 <strong>{{ b.fileName }}</strong>
                 <span class="badge">{{ formatBytes(b.fileSize) }}</span>
                 <span class="mono" style="font-size: 12px; color: var(--text-muted)">→ {{ b.remotePath }}</span>
-                <span class="badge badge-green">成功 {{ batchTransferSummaryMap[b.id].done }}</span>
+                <span class="badge badge-green">{{ t("batchExec.okCount", { count: batchTransferSummaryMap[b.id].done }) }}</span>
                 <span v-if="batchTransferSummaryMap[b.id].fail > 0" class="badge badge-red">
-                  失败 {{ batchTransferSummaryMap[b.id].fail }}
+                  {{ t("batchExec.failCount", { count: batchTransferSummaryMap[b.id].fail }) }}
                 </span>
                 <span v-if="batchTransferSummaryMap[b.id].active > 0" class="badge badge-blue">
-                  进行中 {{ batchTransferSummaryMap[b.id].active }}
+                  {{ t("files.batchActive", { count: batchTransferSummaryMap[b.id].active }) }}
                 </span>
               </div>
               <div class="toolbar-row">
@@ -943,7 +942,7 @@ const batchTransferSummaryMap = computed(() => {
                   class="btn btn-sm btn-danger"
                   @click="abortBatchTransfer(b.id)"
                 >
-                  全部中止
+                  {{ t("files.abortAll") }}
                 </button>
                 <span style="font-size: 11px; color: var(--text-muted)">{{ formatTime(b.startedAt) }}</span>
               </div>
@@ -978,7 +977,7 @@ const batchTransferSummaryMap = computed(() => {
                       type="button"
                       @click="retryBatchTransferNode(b.id, r.nodeId)"
                     >
-                      重试
+                      {{ t("common.retry") }}
                     </button>
                   </div>
                 </div>
@@ -999,7 +998,7 @@ const batchTransferSummaryMap = computed(() => {
                   </span>
                 </div>
                 <div v-if="r.verified" class="badge badge-green" style="align-self: flex-start">
-                  SHA-256 校验通过
+                  {{ t("files.verified") }}
                 </div>
                 <div v-if="r.error" class="error-banner">{{ r.error }}</div>
               </div>

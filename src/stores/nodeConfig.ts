@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
 import type { TransportPreference } from "../client/nodeConnection.ts";
+import { t } from "../i18n/index.ts";
 import {
   isValidMqttEndpoint,
   isValidMqttPrefix,
@@ -32,7 +33,7 @@ export function addNode(input: Omit<ManagedNode, "id">): ManagedNode {
   const mqttUsername = input.mqttUsername?.trim() || undefined;
   const mqttPassword = input.mqttPassword ?? "";
   if (pref === "mqtt" && mqttPassword && !mqttUsername) {
-    throw new Error("配置 MQTT Broker 密码时必须同时填写用户名");
+    throw new Error(t("nodeForm.errMqttPassNeedsUser"));
   }
   const tokenStorage = resolveTokenStorageMode(input);
   const node: ManagedNode = {
@@ -67,7 +68,7 @@ export function updateNode(id: string, patch: Partial<Omit<ManagedNode, "id">>):
   const nextPassword =
     "mqttPassword" in patch ? (patch.mqttPassword ?? "") : (target.mqttPassword ?? "");
   if (nextTransport === "mqtt" && nextPassword && !nextUsername) {
-    throw new Error("配置 MQTT Broker 密码时必须同时填写用户名");
+    throw new Error(t("nodeForm.errMqttPassNeedsUser"));
   }
   const endpointChanged =
     (patch.endpoint !== undefined && patch.endpoint.trim() !== target.endpoint) ||
@@ -180,20 +181,21 @@ export function importNodesJson(
       : null;
 
   if (!rawList) {
-    throw new Error("无效的节点配置 JSON：需要数组或包含 nodes 字段的对象");
+    throw new Error(t("importErr.invalidJson"));
   }
   if (rawList.length > MAX_IMPORT_NODES) {
-    throw new Error(`节点数量超过上限（最多 ${MAX_IMPORT_NODES} 个）`);
+    throw new Error(t("importErr.tooManyNodes", { max: MAX_IMPORT_NODES }));
   }
 
   const seenImportIds = new Set<string>();
   const incoming: ManagedNode[] = rawList.map((item, idx) => {
+    const index = idx + 1;
     if (!item || typeof item !== "object" || Array.isArray(item)) {
-      throw new Error(`第 ${idx + 1} 项不是有效的节点对象`);
+      throw new Error(t("importErr.invalidItem", { index }));
     }
     const o = item as Record<string, unknown>;
     if (typeof o.endpoint !== "string" || !o.endpoint.trim()) {
-      throw new Error(`第 ${idx + 1} 项缺少有效的 endpoint 字符串字段`);
+      throw new Error(t("importErr.missingEndpoint", { index }));
     }
     const endpoint = o.endpoint.trim();
     const rawPref =
@@ -206,43 +208,43 @@ export function importNodesJson(
       rawPref !== "http" &&
       rawPref !== "mqtt"
     ) {
-      throw new Error(`第 ${idx + 1} 项 preferTransport 仅支持 auto / ws / http / mqtt`);
+      throw new Error(t("importErr.invalidTransport", { index }));
     }
     const pref: TransportPreference = rawPref;
     const endpointValid = pref === "mqtt" ? isValidMqttEndpoint(endpoint) : isValidEndpoint(endpoint);
     if (!endpointValid) {
-      throw new Error(`第 ${idx + 1} 项 endpoint 格式或协议不受支持: ${endpoint}`);
+      throw new Error(t("importErr.invalidEndpoint", { index, endpoint }));
     }
     if (o.id !== undefined && o.id !== null) {
       if (typeof o.id !== "string" || !isValidNodeId(o.id.trim())) {
-        throw new Error(`第 ${idx + 1} 项 id 字段非法`);
+        throw new Error(t("importErr.invalidId", { index }));
       }
     }
     const id =
       typeof o.id === "string" && o.id.trim() ? o.id.trim() : generateId("node");
     if (seenImportIds.has(id)) {
-      throw new Error(`第 ${idx + 1} 项包含重复的节点 id: ${id}`);
+      throw new Error(t("importErr.duplicateId", { index, id }));
     }
     seenImportIds.add(id);
 
     if (o.name !== undefined && o.name !== null && typeof o.name !== "string") {
-      throw new Error(`第 ${idx + 1} 项 name 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "name" }));
     }
     const name =
       typeof o.name === "string" && o.name.trim() ? o.name.trim().slice(0, 256) : endpoint;
 
     if (o.group !== undefined && o.group !== null && typeof o.group !== "string") {
-      throw new Error(`第 ${idx + 1} 项 group 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "group" }));
     }
     const group =
       typeof o.group === "string" && o.group.trim() ? o.group.trim().slice(0, 128) : undefined;
 
     if (o.token !== undefined && o.token !== null && typeof o.token !== "string") {
-      throw new Error(`第 ${idx + 1} 项 token 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "token" }));
     }
     const token = typeof o.token === "string" ? o.token : "";
     if (token.length > 4096) {
-      throw new Error(`第 ${idx + 1} 项 token 长度超限`);
+      throw new Error(t("importErr.tokenTooLong", { index }));
     }
 
     if (
@@ -250,32 +252,32 @@ export function importNodesJson(
       o.mqttNodeId !== null &&
       typeof o.mqttNodeId !== "string"
     ) {
-      throw new Error(`第 ${idx + 1} 项 mqttNodeId 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "mqttNodeId" }));
     }
     const mqttNodeId = typeof o.mqttNodeId === "string" ? o.mqttNodeId.trim() : "";
     if (pref === "mqtt" && !isValidMqttNodeId(mqttNodeId)) {
-      throw new Error(`第 ${idx + 1} 项 mqttNodeId 缺失或非法: ${mqttNodeId}`);
+      throw new Error(t("importErr.invalidMqttNodeId", { index, value: mqttNodeId }));
     }
     if (
       o.mqttPrefix !== undefined &&
       o.mqttPrefix !== null &&
       typeof o.mqttPrefix !== "string"
     ) {
-      throw new Error(`第 ${idx + 1} 项 mqttPrefix 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "mqttPrefix" }));
     }
     const mqttPrefix =
       typeof o.mqttPrefix === "string" && o.mqttPrefix.trim()
         ? o.mqttPrefix.trim()
         : "opslet";
     if (pref === "mqtt" && !isValidMqttPrefix(mqttPrefix)) {
-      throw new Error(`第 ${idx + 1} 项 mqttPrefix 非法: ${mqttPrefix}`);
+      throw new Error(t("importErr.invalidMqttPrefix", { index, value: mqttPrefix }));
     }
     if (
       o.mqttUsername !== undefined &&
       o.mqttUsername !== null &&
       typeof o.mqttUsername !== "string"
     ) {
-      throw new Error(`第 ${idx + 1} 项 mqttUsername 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "mqttUsername" }));
     }
     const mqttUsername =
       typeof o.mqttUsername === "string" ? o.mqttUsername.trim() : "";
@@ -284,11 +286,11 @@ export function importNodesJson(
       o.mqttPassword !== null &&
       typeof o.mqttPassword !== "string"
     ) {
-      throw new Error(`第 ${idx + 1} 项 mqttPassword 必须为字符串`);
+      throw new Error(t("importErr.fieldMustBeString", { index, field: "mqttPassword" }));
     }
     const mqttPassword = typeof o.mqttPassword === "string" ? o.mqttPassword : "";
     if (pref === "mqtt" && mqttPassword && !mqttUsername) {
-      throw new Error(`第 ${idx + 1} 项配置了 mqttPassword 但未填写 mqttUsername`);
+      throw new Error(t("importErr.mqttPassNeedsUser", { index }));
     }
     return {
       id,

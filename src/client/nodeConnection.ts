@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
+import { t } from "../i18n/index.ts";
 import {
   decodeFrameOne,
   encodeFrame,
@@ -225,7 +226,7 @@ export class NodeConnection {
     const maxAttempts = 8;
     if (this.reconnectAttempts >= maxAttempts) {
       this._activeTransport = undefined;
-      this.setStatus("disconnected", `${reason}（自动重连已达上限）`);
+      this.setStatus("disconnected", t("conn.reconnectLimit", { reason }));
       return;
     }
     this.reconnectAttempts += 1;
@@ -234,7 +235,10 @@ export class NodeConnection {
     const delayMs = Math.round(baseDelay * (0.85 + Math.random() * 0.3));
     const secText = (delayMs / 1000).toFixed(1).replace(/\.0$/, "");
     this._activeTransport = undefined;
-    this.setStatus("connecting", `${reason}，${secText}s 后第 ${attempt}/${maxAttempts} 次自动重连...`);
+    this.setStatus(
+      "connecting",
+      t("conn.reconnecting", { reason, sec: secText, attempt, max: maxAttempts }),
+    );
 
     const epoch = this.connectEpoch;
     this.reconnectTimer = setTimeout(() => {

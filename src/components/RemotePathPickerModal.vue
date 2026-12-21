@@ -4,11 +4,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
 import { normalizeRemotePath } from "../client/nodeConnection.ts";
+import { useI18n } from "../i18n/index.ts";
 import {
   listRemoteDirectory,
   type RemoteDirEntry,
 } from "../stores/nodeStore.ts";
 import { pushEscapeHandler } from "../stores/uiStore.ts";
+
+const { t } = useI18n();
 
 const props = withDefaults(
   defineProps<{
@@ -156,9 +159,9 @@ onBeforeUnmount(detachEscape);
           {{
             mode === "dir"
               ? allowFile
-                ? "浏览远端目录（选择上传目录或覆盖文件）"
-                : "浏览远端目录（选择多文件上传目标目录）"
-              : "浏览远端文件（选择下载目标）"
+                ? t("pathPicker.titleDirOrFile")
+                : t("pathPicker.titleDirOnly")
+              : t("pathPicker.titleFile")
           }}
         </span>
         <button class="btn btn-sm btn-icon" type="button" @click="emit('close')">×</button>
@@ -166,35 +169,35 @@ onBeforeUnmount(detachEscape);
 
       <form class="toolbar-row" @submit.prevent="loadDir(pathInput)">
         <button class="btn btn-sm" type="button" :disabled="loading" @click="goParent">
-          ↑ 上级
+          {{ t("pathPicker.up") }}
         </button>
         <input
           v-model="pathInput"
           class="input mono"
           placeholder="/tmp"
         />
-        <button class="btn btn-sm" type="submit" :disabled="loading">前往</button>
+        <button class="btn btn-sm" type="submit" :disabled="loading">{{ t("pathPicker.go") }}</button>
         <button class="btn btn-sm" type="button" :disabled="loading" @click="loadDir(currentDir)">
-          刷新
+          {{ t("common.refresh") }}
         </button>
       </form>
 
       <input
         v-model="filterText"
         class="input"
-        placeholder="过滤当前目录条目..."
+        :placeholder="t('pathPicker.filterPlaceholder')"
       />
 
       <div v-if="errorMsg" class="error-banner">
-        {{ errorMsg }}（可关闭弹窗后直接手动输入远端路径）
+        {{ errorMsg }}{{ t("pathPicker.errorSuffix") }}
       </div>
 
       <div class="dir-list">
         <div v-if="loading" class="empty-state" style="padding: 28px">
-          正在读取远端目录...
+          {{ t("pathPicker.loading") }}
         </div>
         <div v-else-if="filteredEntries.length === 0" class="empty-state" style="padding: 28px">
-          当前目录为空或无匹配项
+          {{ t("pathPicker.empty") }}
         </div>
         <div
           v-for="entry in filteredEntries"
@@ -208,24 +211,24 @@ onBeforeUnmount(detachEscape);
         >
           <div class="toolbar-row" style="min-width: 0; overflow: hidden">
             <span class="badge" :class="entry.isDir ? 'badge-blue' : ''">
-              {{ entry.isDir ? "目录" : "文件" }}
+              {{ entry.isDir ? t("pathPicker.dir") : t("pathPicker.file") }}
             </span>
             <span class="mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
               {{ entry.name }}
             </span>
           </div>
-          <span v-if="entry.isDir" style="font-size: 11px; color: var(--text-muted)">进入 →</span>
+          <span v-if="entry.isDir" style="font-size: 11px; color: var(--text-muted)">{{ t("pathPicker.open") }}</span>
         </div>
       </div>
 
       <div class="toolbar-row" style="justify-content: space-between; font-size: 12px; color: var(--text-muted)">
         <span class="mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-          已选：{{ selectedPath || (mode === "dir" ? currentDir : "（请点击文件）") }}
+          {{ t("pathPicker.selected") }}{{ selectedPath || (mode === "dir" ? currentDir : t("pathPicker.pickFileHint")) }}
         </span>
       </div>
 
       <div class="modal-actions">
-        <button class="btn" type="button" @click="emit('close')">取消</button>
+        <button class="btn" type="button" @click="emit('close')">{{ t("common.cancel") }}</button>
         <button
           class="btn btn-primary"
           type="button"
@@ -235,9 +238,9 @@ onBeforeUnmount(detachEscape);
           {{
             mode === "dir"
               ? selectedPath && allowFile
-                ? "覆盖选中文件"
-                : "选择当前目录"
-              : "选择此文件"
+                ? t("pathPicker.confirmOverwriteFile")
+                : t("pathPicker.confirmDir")
+              : t("pathPicker.confirmFile")
           }}
         </button>
       </div>

@@ -7,6 +7,7 @@ import {
   type FileSink,
   type TransportPreference,
 } from "../client/nodeConnection.ts";
+import { t } from "../i18n/index.ts";
 import { connectNode } from "./nodeConn.ts";
 import {
   batchTransferAborters,
@@ -115,7 +116,7 @@ export async function uploadFileToNode(
       await connectNode(nodeId);
       conn = connections.get(nodeId);
     }
-    if (!conn) throw new Error("节点未连接");
+    if (!conn) throw new Error(t("err.nodeNotConnected"));
 
     const res = await conn.putFile(file, {
       remotePath: opts.remotePath,
@@ -206,7 +207,7 @@ export async function downloadFileFromNode(
       await connectNode(nodeId);
       conn = connections.get(nodeId);
     }
-    if (!conn) throw new Error("节点未连接");
+    if (!conn) throw new Error(t("err.nodeNotConnected"));
 
     const res = await conn.getFile({
       remotePath: opts.remotePath,
@@ -282,10 +283,10 @@ async function runSingleBatchNodeUpload(
 
   try {
     if (ac.signal.aborted) {
-      throw new Error("upload cancelled by user");
+      throw new Error(t("err.cancelled"));
     }
     if (!nodes.value.some((n) => n.id === item.nodeId)) {
-      throw new Error("节点已删除");
+      throw new Error(t("err.nodeDeleted"));
     }
     let conn = connections.get(item.nodeId);
     if (!conn || conn.status !== "connected") {
@@ -293,12 +294,12 @@ async function runSingleBatchNodeUpload(
       conn = connections.get(item.nodeId);
     }
     if (ac.signal.aborted) {
-      throw new Error("upload cancelled by user");
+      throw new Error(t("err.cancelled"));
     }
     if (!nodes.value.some((n) => n.id === item.nodeId)) {
-      throw new Error("节点已删除");
+      throw new Error(t("err.nodeDeleted"));
     }
-    if (!conn) throw new Error("节点未连接");
+    if (!conn) throw new Error(t("err.nodeNotConnected"));
     recordNodeRecentPath(item.nodeId, opts.remotePath);
 
     const res = await conn.putFile(file, {

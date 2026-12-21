@@ -3,9 +3,11 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import type { TokenStorageMode } from "../stores/nodeTypes.ts";
 import { pushEscapeHandler, resolveTokenPrompt, useUiStore } from "../stores/uiStore.ts";
 
+const { t } = useI18n();
 const { tokenPromptState } = useUiStore();
 
 const tokenInput = ref("");
@@ -74,63 +76,60 @@ onBeforeUnmount(detachEscape);
   <div v-if="tokenPromptState" class="modal-backdrop modal-backdrop-top" @click.self="cancel">
     <form class="modal-box" style="max-width: 440px" @submit.prevent="submit">
       <div class="card-title" style="margin: 0">
-        <span>{{ tokenPromptState.needToken ? "输入节点连接凭证" : "输入 MQTT Broker 密码" }}</span>
+        <span>{{ tokenPromptState.needToken ? t("tokenPrompt.titleToken") : t("tokenPrompt.titleMqttPass") }}</span>
         <button class="btn btn-sm btn-icon" type="button" @click="cancel">×</button>
       </div>
 
       <div style="font-size: 12px; color: var(--text-secondary)">
-        连接节点 <strong>{{ tokenPromptState.nodeName }}</strong>
-        <span class="mono" style="color: var(--text-muted); margin-left: 6px">
-          ({{ tokenPromptState.endpoint }})
-        </span>
-        前需补填凭证。
+        {{ t("tokenPrompt.descBefore") }}<strong>{{ tokenPromptState.nodeName }}</strong>
+        <span class="mono" style="color: var(--text-muted); margin-left: 6px">({{ tokenPromptState.endpoint }})</span>{{ t("tokenPrompt.descAfter") }}
       </div>
 
       <div class="form-grid">
         <div v-if="tokenPromptState.needToken">
-          <label class="field-label">预共享 Token（必填）</label>
+          <label class="field-label">{{ t("tokenPrompt.tokenLabel") }}</label>
           <div class="toolbar-row">
             <input
               ref="inputEl"
               v-model="tokenInput"
               class="input mono"
               :type="showToken ? 'text' : 'password'"
-              placeholder="请输入节点预共享 Token"
+              :placeholder="t('tokenPrompt.tokenPlaceholder')"
               autocomplete="off"
             />
             <button class="btn btn-sm" type="button" @click="showToken = !showToken">
-              {{ showToken ? "隐藏" : "显示" }}
+              {{ showToken ? t("common.hide") : t("common.show") }}
             </button>
           </div>
         </div>
 
         <div v-if="tokenPromptState.showMqttPassword">
           <label class="field-label">
-            MQTT Broker 密码（用户 {{ tokenPromptState.mqttUsername }}，若无密码可留空）
+            {{ t("tokenPrompt.mqttPassLabel", { user: tokenPromptState.mqttUsername ?? "" }) }}
           </label>
           <input
             ref="mqttPassEl"
             v-model="mqttPasswordInput"
             class="input mono"
             :type="showToken ? 'text' : 'password'"
-            placeholder="请输入 MQTT Broker 密码（可选）"
+            :placeholder="t('tokenPrompt.mqttPassPlaceholder')"
             autocomplete="new-password"
           />
         </div>
 
         <div>
-          <label class="field-label">凭证保留策略</label>
+          <label class="field-label">{{ t("nodeForm.credStorage") }}</label>
           <select v-model="storageMode" class="select">
-            <option value="memory">仅当前页面内存（刷新页面后清除）</option>
-            <option value="session">当前标签页 sessionStorage（刷新保留，关闭标签页清除）</option>
-            <option value="local">本地持久化 localStorage（明文保存，仅限受信设备）</option>
+            <option value="memory">{{ t("nodeForm.storageMemory") }}</option>
+            <option value="session">{{ t("nodeForm.storageSession") }}</option>
+            <option value="local">{{ t("nodeForm.storageLocal") }}</option>
           </select>
         </div>
       </div>
 
       <div class="modal-actions">
-        <button class="btn" type="button" @click="cancel">取消</button>
-        <button class="btn btn-primary" type="submit" :disabled="!canSubmit">确认并连接</button>
+        <button class="btn" type="button" @click="cancel">{{ t("common.cancel") }}</button>
+        <button class="btn btn-primary" type="submit" :disabled="!canSubmit">{{ t("tokenPrompt.submit") }}</button>
       </div>
     </form>
   </div>

@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import {
   appendSegment,
   clearExecHistory,
@@ -26,6 +27,7 @@ import { formatTime } from "../utils/format.ts";
 import BatchExecPanel from "./BatchExecPanel.vue";
 import SnippetBar from "./SnippetBar.vue";
 
+const { t } = useI18n();
 const {
   nodes,
   runtimes,
@@ -174,7 +176,7 @@ function handleClearHistory(): void {
   if (!selectedNode.value) return;
   clearExecHistory(selectedNode.value.id);
   pruneRecordUiMaps();
-  showToast("已清空已完成历史记录", "info");
+  showToast(t("exec.clearedHistoryToast"), "info");
 }
 
 function handleSingleKeydown(ev: KeyboardEvent): void {
@@ -254,7 +256,7 @@ async function handleSendStdin(rec: ExecHistoryRecord, closeEof: boolean): Promi
       stdinDrafts[rec.id] = "";
     }
   } catch (err) {
-    appendSegment(rec, "stderr", `\n[stdin 发送失败] ${(err as Error).message}`);
+    appendSegment(rec, "stderr", `\n${t("exec.stdinFailed", { msg: (err as Error).message })}`);
   }
 }
 
@@ -262,17 +264,17 @@ async function handleKill(rec: ExecHistoryRecord): Promise<void> {
   try {
     await killExecTask(rec.id);
   } catch (err) {
-    appendSegment(rec, "stderr", `\n[强杀失败] ${(err as Error).message}`);
+    appendSegment(rec, "stderr", `\n${t("exec.killFailed", { msg: (err as Error).message })}`);
   }
 }
 
 function handleCopyCommand(rec: ExecHistoryRecord): void {
-  void copyToClipboard(rec.command, "命令已复制");
+  void copyToClipboard(rec.command, t("exec.copiedCmdToast"));
 }
 
 function handleCopyOutput(rec: ExecHistoryRecord): void {
   const raw = getFullExecLog(rec.id);
-  void copyToClipboard(stripAnsi(raw), "输出文本已复制");
+  void copyToClipboard(stripAnsi(raw), t("exec.copiedOutputToast"));
 }
 
 function handleRerun(rec: ExecHistoryRecord): void {
@@ -281,29 +283,29 @@ function handleRerun(rec: ExecHistoryRecord): void {
 
 function downloadLogLabel(rec: ExecHistoryRecord, inBanner: boolean): string {
   if (rec.fullLogEvicted) {
-    return inBanner ? "下载可见日志（完整缓存已淘汰）" : "下载可见日志";
+    return t("exec.dlLogVisible");
   }
   if (rec.fullLogTruncated) {
-    return inBanner ? "下载缓存日志（前 16 MiB）" : "下载缓存日志 (16 MiB)";
+    return t("exec.dlLogCapped");
   }
-  return inBanner ? "下载完整日志文本" : "下载日志";
+  return inBanner ? t("exec.dlLogFull") : t("exec.dlLog");
 }
 
 function downloadLogTitle(rec: ExecHistoryRecord): string {
   if (rec.fullLogEvicted) {
-    return "全局完整日志缓存超出 64 MiB，该记录的完整缓存已被淘汰，仅可下载当前窗口保留的尾部日志";
+    return t("exec.dlLogTitleEvicted");
   }
   if (rec.fullLogTruncated) {
-    return "该记录完整日志缓存已达单条 16 MiB 上限，下载内容仅包含前 16 MiB";
+    return t("exec.dlLogTitleCapped");
   }
-  return "下载完整日志文本";
+  return t("exec.dlLogTitleFull");
 }
 
 function downloadFullLog(rec: ExecHistoryRecord): void {
   const content = stripAnsi(getFullExecLog(rec.id));
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
   triggerBlobDownload(blob, `opslet-exec-${rec.taskId || rec.id}.log`);
-  showToast("已开始下载日志", "success");
+  showToast(t("exec.dlLogToast"), "success");
 }
 
 function exitBadgeClass(rec: ExecHistoryRecord): string {
@@ -331,29 +333,29 @@ function handleJumpSingle(nodeId: string): void {
           :class="{ active: viewMode === 'single' }"
           @click="viewMode = 'single'"
         >
-          单节点模拟会话 ({{ selectedNode.name }})
+          {{ t("exec.singleTab", { name: selectedNode.name }) }}
         </button>
         <button
           class="tab-btn"
           :class="{ active: viewMode === 'batch' }"
           @click="viewMode = 'batch'"
         >
-          多节点批量命令
+          {{ t("exec.batchTab") }}
           <span class="badge badge-blue">{{ checkedNodeIds.length }}</span>
         </button>
       </div>
 
       <div v-if="viewMode === 'single'" class="toolbar-row">
         <button class="btn btn-sm" @click="showEnvEditor = !showEnvEditor">
-          环境变量 ({{ selectedRuntime.envVars.length }})
+          {{ t("exec.envVars", { count: selectedRuntime.envVars.length }) }}
         </button>
         <button
           class="btn btn-sm"
           :disabled="selectedRuntime.execRecords.length === 0"
-          title="清空已完成记录 (Ctrl+L)"
+          :title="t('exec.clearHistoryTitle')"
           @click="handleClearHistory"
         >
-          清空历史
+          {{ t("exec.clearHistory") }}
         </button>
       </div>
     </div>
@@ -366,19 +368,21 @@ function handleJumpSingle(nodeId: string): void {
           v-model="selectedRuntime.cwd"
           class="input mono cwd-input"
           placeholder="/tmp"
-          title="当前模拟会话工作目录，可手动修改或通过 cd 自动更新"
+          :title="t('exec.cwdTitle')"
           @input="selectedRuntime.cwdInitialized = true"
         />
-        <label class="checkbox-label" title="包装 POSIX EXIT trap 自动捕获每次命令后的真实 pwd">
+        <label class="checkbox-label" :title="t('exec.autoTrackPwdTitle')">
           <input v-model="selectedRuntime.autoTrackPwd" type="checkbox" />
-          <span>自动跟踪 cd 目录</span>
+          <span>{{ t("exec.autoTrackPwd") }}</span>
         </label>
       </div>
 
       <!-- Collapsible Env Editor -->
       <div v-if="showEnvEditor" class="card" style="padding: 10px 12px">
         <div class="card-title" style="font-size: 13px; margin-bottom: 8px">
-          <span>会话环境变量（亦可在命令行输入 <code class="mono">export KEY=VAL</code> / <code class="mono">unset KEY</code>）</span>
+          <span>
+            {{ t("exec.envHintBefore") }}<code class="mono">export KEY=VAL</code>{{ t("exec.envHintMid") }}<code class="mono">unset KEY</code>{{ t("exec.envHintAfter") }}
+          </span>
         </div>
         <div style="display: flex; flex-direction: column; gap: 6px">
           <div
@@ -396,7 +400,7 @@ function handleJumpSingle(nodeId: string): void {
               class="btn btn-sm btn-danger-soft"
               @click="unsetNodeEnv(selectedNode.id, item.key)"
             >
-              删除
+              {{ t("common.delete") }}
             </button>
           </div>
           <div class="toolbar-row">
@@ -412,7 +416,7 @@ function handleJumpSingle(nodeId: string): void {
               placeholder="VALUE"
               @keydown.enter.prevent="addEnvRow"
             />
-            <button class="btn btn-sm btn-primary" @click="addEnvRow">添加</button>
+            <button class="btn btn-sm btn-primary" @click="addEnvRow">{{ t("common.add") }}</button>
           </div>
         </div>
       </div>
@@ -424,7 +428,9 @@ function handleJumpSingle(nodeId: string): void {
           class="card empty-state"
           style="padding: 32px 16px"
         >
-          <div>在下方输入命令回车执行，支持连续 <code class="mono">cd</code>、环境变量持久化、ANSI 彩色渲染、<code class="mono">stdin</code> 交互与进程树强杀（<code class="mono">Ctrl+L</code> 清屏）。</div>
+          <div>
+            {{ t("exec.emptyHintBefore") }}<code class="mono">cd</code>{{ t("exec.emptyHintMid") }}<code class="mono">stdin</code>{{ t("exec.emptyHintAfter") }}<code class="mono">Ctrl+L</code>{{ t("exec.emptyHintEnd") }}
+          </div>
         </div>
 
         <div v-for="rec in selectedRuntime.execRecords" :key="rec.id" class="term-entry">
@@ -433,7 +439,7 @@ function handleJumpSingle(nodeId: string): void {
               <button
                 class="btn btn-sm btn-icon"
                 type="button"
-                :title="collapsedRecords[rec.id] ? '展开输出' : '折叠输出'"
+                :title="collapsedRecords[rec.id] ? t('exec.expandOutput') : t('exec.collapseOutput')"
                 @click="collapsedRecords[rec.id] = !collapsedRecords[rec.id]"
               >
                 {{ collapsedRecords[rec.id] ? "▸" : "▾" }}
@@ -446,9 +452,9 @@ function handleJumpSingle(nodeId: string): void {
               <span class="badge" :class="exitBadgeClass(rec)">
                 {{
                   rec.status === "running"
-                    ? "运行中"
+                    ? t("common.running")
                     : rec.status === "error"
-                      ? "异常"
+                      ? t("common.error")
                       : `exit ${rec.exitCode ?? "?"}`
                 }}
               </span>
@@ -458,25 +464,26 @@ function handleJumpSingle(nodeId: string): void {
               <span v-if="rec.durationMs !== undefined" style="font-size: 11px; color: var(--text-muted)">
                 {{ rec.durationMs }} ms
               </span>
-              <button class="btn btn-sm" type="button" title="复制命令" @click="handleCopyCommand(rec)">
-                复制命令
+              <button class="btn btn-sm" type="button" :title="t('exec.copyCmd')" @click="handleCopyCommand(rec)">
+                {{ t("exec.copyCmd") }}
               </button>
               <button
                 v-if="rec.status !== 'running'"
                 class="btn btn-sm"
                 type="button"
-                title="重新执行该命令"
+                :title="t('exec.rerunTitle')"
                 @click="handleRerun(rec)"
               >
-                重跑
+                {{ t("exec.rerun") }}
               </button>
               <button
                 v-if="rec.status === 'running'"
                 class="btn btn-sm btn-danger"
                 type="button"
+                :title="t('exec.killTitle')"
                 @click="handleKill(rec)"
               >
-                强杀进程树 (Kill)
+                {{ t("exec.kill") }}
               </button>
             </div>
           </div>
@@ -496,13 +503,13 @@ function handleJumpSingle(nodeId: string): void {
               "
             >
               <span>
-                输出已超过 512 KB（总计 {{ (rec.totalBytes / 1024).toFixed(1) }} KB），界面仅保留尾部窗口{{
+                {{ t("exec.truncatedNotice", { kb: (rec.totalBytes / 1024).toFixed(1) }) }}{{
                   rec.fullLogEvicted
-                    ? "（完整日志缓存因超出 64 MiB 全局上限已被淘汰）"
+                    ? t("exec.truncatedEvicted")
                     : rec.fullLogTruncated
-                      ? "（完整日志缓存已达 16 MiB 单条上限）"
+                      ? t("exec.truncatedCapped")
                       : ""
-                }}。
+                }}
               </span>
               <button
                 class="btn btn-sm"
@@ -513,20 +520,20 @@ function handleJumpSingle(nodeId: string): void {
               </button>
             </div>
 
-            <pre class="term-output" :class="{ expanded: expandedRecords[rec.id] }"><span v-for="seg in rec.segments" :key="seg.id" v-memo="[seg.text, seg.stream]" :class="'seg-' + seg.stream"><template v-for="(run, rIdx) in parseAnsiText(seg.text)" :key="rIdx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="rec.segments.length === 0 && rec.status === 'running'" style="color: var(--text-muted)">(等待输出...)</span><span v-else-if="rec.segments.length === 0" style="color: var(--text-muted)">(无输出)</span></pre>
+            <pre class="term-output" :class="{ expanded: expandedRecords[rec.id] }"><span v-for="seg in rec.segments" :key="seg.id" v-memo="[seg.text, seg.stream]" :class="'seg-' + seg.stream"><template v-for="(run, rIdx) in parseAnsiText(seg.text)" :key="rIdx"><span v-if="run.classes.length > 0" :class="run.classes">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></span><span v-if="rec.segments.length === 0 && rec.status === 'running'" style="color: var(--text-muted)">{{ t("exec.waitingOutput") }}</span><span v-else-if="rec.segments.length === 0" style="color: var(--text-muted)">{{ t("exec.noOutput") }}</span></pre>
 
             <div v-if="rec.status === 'running' && rec.stdinOpen" class="stdin-bar">
               <input
                 v-model="stdinDrafts[rec.id]"
                 class="input mono"
-                placeholder="向正在运行的进程发送 Stdin 内容（回车或点击发送）..."
+                :placeholder="t('exec.stdinPlaceholder')"
                 @keydown.enter.prevent="handleSendStdin(rec, false)"
               />
               <button class="btn btn-sm btn-primary" @click="handleSendStdin(rec, false)">
-                发送 Stdin
+                {{ t("exec.sendStdin") }}
               </button>
               <button class="btn btn-sm" @click="handleSendStdin(rec, true)">
-                发送 EOF
+                {{ t("exec.sendEof") }}
               </button>
             </div>
 
@@ -540,10 +547,10 @@ function handleJumpSingle(nodeId: string): void {
                   type="button"
                   @click="expandedRecords[rec.id] = !expandedRecords[rec.id]"
                 >
-                  {{ expandedRecords[rec.id] ? "限高显示" : "展开全高" }}
+                  {{ expandedRecords[rec.id] ? t("exec.limitHeight") : t("exec.fullHeight") }}
                 </button>
                 <button class="btn btn-sm" type="button" @click="handleCopyOutput(rec)">
-                  复制输出
+                  {{ t("exec.copyOutput") }}
                 </button>
                 <button
                   class="btn btn-sm"
@@ -568,14 +575,14 @@ function handleJumpSingle(nodeId: string): void {
               :class="{ active: !scriptMode }"
               @click="scriptMode = false"
             >
-              单行命令 (Enter)
+              {{ t("exec.singleLine") }}
             </button>
             <button
               class="pill"
               :class="{ active: scriptMode }"
               @click="scriptMode = true"
             >
-              多行脚本 (Ctrl+Enter)
+              {{ t("exec.multiLine") }}
             </button>
             <button
               class="pill"
@@ -583,16 +590,16 @@ function handleJumpSingle(nodeId: string): void {
               type="button"
               @click="showHistoryPanel = !showHistoryPanel"
             >
-              历史 ({{ nodeCmdHistory.length }})
+              {{ t("exec.history", { count: nodeCmdHistory.length }) }}
             </button>
             <label class="checkbox-label" style="margin-left: 4px">
               <input v-model="keepStdinOpen" type="checkbox" />
-              <span>保持 Stdin 打开</span>
+              <span>{{ t("exec.keepStdinOpen") }}</span>
             </label>
           </div>
 
           <div class="toolbar-row">
-            <span style="font-size: 12px; color: var(--text-muted)">超时 (ms):</span>
+            <span style="font-size: 12px; color: var(--text-muted)">{{ t("exec.timeoutMs") }}</span>
             <input
               v-model.number="timeoutMs"
               class="input mono"
@@ -610,10 +617,10 @@ function handleJumpSingle(nodeId: string): void {
           <input
             v-model="historySearch"
             class="input mono"
-            placeholder="过滤当前节点历史命令..."
+            :placeholder="t('exec.historyFilterPlaceholder')"
           />
           <div v-if="filteredHistory.length === 0" style="font-size: 12px; color: var(--text-muted)">
-            暂无匹配的历史命令
+            {{ t("exec.noHistory") }}
           </div>
           <div v-else class="history-list">
             <button
@@ -624,7 +631,7 @@ function handleJumpSingle(nodeId: string): void {
               @click="fillFromHistory(cmd)"
             >
               <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ cmd }}</span>
-              <span style="color: var(--accent); font-size: 11px; flex-shrink: 0">填入</span>
+              <span style="color: var(--accent); font-size: 11px; flex-shrink: 0">{{ t("exec.fill") }}</span>
             </button>
           </div>
         </div>
@@ -634,7 +641,7 @@ function handleJumpSingle(nodeId: string): void {
             v-if="!scriptMode"
             v-model="cmdInput"
             class="input mono"
-            placeholder="输入命令，例如: uname -a / cd /tmp / export FOO=bar ..."
+            :placeholder="t('exec.cmdPlaceholder')"
             @keydown="handleSingleKeydown"
           />
           <textarea
@@ -642,7 +649,7 @@ function handleJumpSingle(nodeId: string): void {
             v-model="cmdInput"
             class="textarea mono"
             rows="4"
-            placeholder="输入多行 Shell 脚本，按 Ctrl+Enter 执行..."
+            :placeholder="t('exec.scriptPlaceholder')"
             @keydown="handleSingleKeydown"
           />
           <button
@@ -650,7 +657,7 @@ function handleJumpSingle(nodeId: string): void {
             :disabled="!cmdInput.trim()"
             @click="submitSingleExec"
           >
-            执行
+            {{ t("exec.run") }}
           </button>
         </div>
       </div>

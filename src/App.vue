@@ -10,6 +10,7 @@ import NodeOverview from "./components/NodeOverview.vue";
 import NodeSidebar from "./components/NodeSidebar.vue";
 import ToastHost from "./components/ToastHost.vue";
 import TokenPromptModal from "./components/TokenPromptModal.vue";
+import { useI18n } from "./i18n/index.ts";
 import {
   connectNodeInteractive,
   disconnectAllNodes,
@@ -20,6 +21,7 @@ import { toggleSidebar, useUiStore } from "./stores/uiStore.ts";
 
 type ActiveTab = "exec" | "files" | "overview";
 
+const { t, toggleLocale } = useI18n();
 const { selectedNode, selectedRuntime, checkedNodeIds } = useNodeStore();
 const { sidebarCollapsed } = useUiStore();
 const activeTab = ref<ActiveTab>("exec");
@@ -94,10 +96,12 @@ async function handleToggleConnect(): Promise<void> {
         <div class="header-left">
           <button
             class="btn btn-sm btn-icon"
-            :title="sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'"
+            type="button"
+            :title="sidebarCollapsed ? t('app.expandSidebar') : t('app.collapseSidebar')"
+            :aria-label="sidebarCollapsed ? t('app.expandSidebar') : t('app.collapseSidebar')"
             @click="toggleSidebar"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <rect x="3" y="3" width="18" height="18" rx="2" />
               <line x1="9" y1="3" x2="9" y2="21" />
             </svg>
@@ -117,7 +121,7 @@ async function handleToggleConnect(): Promise<void> {
             </span>
           </template>
           <template v-else>
-            <span class="header-node-title">Opslet 多节点运维控制台</span>
+            <span class="header-node-title">{{ t("app.title") }}</span>
           </template>
         </div>
 
@@ -131,9 +135,9 @@ async function handleToggleConnect(): Promise<void> {
               <polyline points="4 17 10 11 4 5" />
               <line x1="12" y1="19" x2="20" y2="19" />
             </svg>
-            命令终端
+            {{ t("app.tabExec") }}
             <span v-if="checkedNodeIds.length > 0" class="badge badge-blue">
-              批量 {{ checkedNodeIds.length }}
+              {{ t("app.batchBadge", { count: checkedNodeIds.length }) }}
             </span>
           </button>
 
@@ -147,7 +151,7 @@ async function handleToggleConnect(): Promise<void> {
               <polyline points="17 8 12 3 7 8" />
               <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
-            文件传输
+            {{ t("app.tabFiles") }}
           </button>
 
           <button
@@ -161,7 +165,7 @@ async function handleToggleConnect(): Promise<void> {
               <rect x="14" y="14" width="7" height="7" />
               <rect x="3" y="14" width="7" height="7" />
             </svg>
-            节点概览
+            {{ t("app.tabOverview") }}
           </button>
 
           <button
@@ -172,16 +176,33 @@ async function handleToggleConnect(): Promise<void> {
           >
             {{
               selectedRuntime.status === "connected"
-                ? "断开"
+                ? t("common.disconnect")
                 : selectedRuntime.status === "connecting"
-                  ? "取消连接"
-                  : "连接"
+                  ? t("common.cancelConnect")
+                  : t("common.connect")
             }}
           </button>
 
           <button
+            class="btn btn-sm"
+            type="button"
+            :title="t('app.switchLangTitle')"
+            :aria-label="t('app.switchLangTitle')"
+            @click="toggleLocale"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="2" y1="12" x2="22" y2="12" />
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+            </svg>
+            <span>{{ t("app.langLabel") }}</span>
+          </button>
+
+          <button
             class="btn btn-sm btn-icon"
-            :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
+            type="button"
+            :title="theme === 'dark' ? t('app.switchToLight') : t('app.switchToDark')"
+            :aria-label="theme === 'dark' ? t('app.switchToLight') : t('app.switchToDark')"
             @click="toggleTheme"
           >
             <svg
@@ -192,6 +213,7 @@ async function handleToggleConnect(): Promise<void> {
               fill="none"
               stroke="currentColor"
               stroke-width="2"
+              aria-hidden="true"
             >
               <circle cx="12" cy="12" r="5" />
               <line x1="12" y1="1" x2="12" y2="3" />
@@ -211,6 +233,7 @@ async function handleToggleConnect(): Promise<void> {
               fill="none"
               stroke="currentColor"
               stroke-width="2"
+              aria-hidden="true"
             >
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
             </svg>
@@ -223,18 +246,16 @@ async function handleToggleConnect(): Promise<void> {
           v-if="selectedRuntime && selectedRuntime.error && selectedRuntime.status !== 'connected'"
           class="error-banner"
         >
-          节点连接异常：{{ selectedRuntime.error }}
+          {{ t("app.connError", { error: selectedRuntime.error }) }}
         </div>
 
         <template v-if="!selectedNode && activeTab !== 'overview'">
           <div class="card empty-state">
             <div style="font-size: 16px; font-weight: 700; color: var(--text-primary)">
-              尚未配置受控节点
+              {{ t("app.noNodesTitle") }}
             </div>
             <div>
-              在左侧边栏点击 <strong>“+ 添加节点”</strong>，填入开启 CORS 的
-              <code class="mono">opslet</code> 地址（如
-              <code class="mono">http://192.168.1.1:8380</code>）与 Token 即可直连管理。
+              {{ t("app.noNodesHintBefore") }}<strong>{{ t("app.noNodesHintButton") }}</strong>{{ t("app.noNodesHintMid") }}<code class="mono">opslet</code>{{ t("app.noNodesHintAfter") }}
             </div>
           </div>
         </template>

@@ -3,6 +3,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useI18n } from "../i18n/index.ts";
 import {
   connectAllNodes,
   connectNodeInteractive,
@@ -23,6 +24,7 @@ import NodeIoModal from "./NodeIoModal.vue";
 
 type StatusFilter = "all" | "online" | "offline" | "error";
 
+const { t } = useI18n();
 const { nodes, runtimes, selectedNodeId, checkedNodeIds, groups, onlineCount } = useNodeStore();
 const activeConnCount = computed(
   () =>
@@ -132,14 +134,14 @@ function closeNodeModal(): void {
 
 async function handleDeleteNode(node: ManagedNode): Promise<void> {
   const accepted = await requestConfirm({
-    title: "删除节点",
-    message: `确定删除节点 “${node.name}”？（将同时断开连接并清理该节点的本地历史记录）`,
-    confirmLabel: "删除",
+    title: t("sidebar.deleteTitle"),
+    message: t("sidebar.deleteConfirm", { name: node.name }),
+    confirmLabel: t("common.delete"),
     danger: true,
   });
   if (!accepted) return;
   removeNode(node.id);
-  showToast(`已删除节点 “${node.name}”`, "info");
+  showToast(t("sidebar.deletedToast", { name: node.name }), "info");
 }
 
 async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
@@ -195,7 +197,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
         <span>Opslet</span>
         <span class="brand-badge">{{ onlineCount }}/{{ nodes.length }}</span>
       </div>
-      <button class="btn btn-sm btn-primary" @click="openAddModal">+ 添加节点</button>
+      <button class="btn btn-sm btn-primary" @click="openAddModal">{{ t("sidebar.addNode") }}</button>
     </div>
 
     <div class="sidebar-toolbar">
@@ -203,18 +205,18 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
         v-model="searchText"
         class="input"
         type="text"
-        placeholder="搜索名称 / 地址 / 分组 / 节点 ID..."
+        :placeholder="t('sidebar.searchPlaceholder')"
       />
 
       <div class="toolbar-row">
         <button class="btn btn-sm" style="flex: 1" :disabled="nodes.length === 0" @click="connectAllNodes">
-          全部连接
+          {{ t("sidebar.connectAll") }}
         </button>
         <button class="btn btn-sm" style="flex: 1" :disabled="activeConnCount === 0" @click="disconnectAllNodes">
-          全部断开
+          {{ t("sidebar.disconnectAll") }}
         </button>
-        <button class="btn btn-sm" title="导入或导出节点配置 JSON" @click="showIoModal = true">
-          导入/导出
+        <button class="btn btn-sm" :title="t('sidebar.importExportTitle')" @click="showIoModal = true">
+          {{ t("sidebar.importExport") }}
         </button>
       </div>
 
@@ -224,21 +226,21 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
           :class="{ active: statusFilter === 'all' }"
           @click="statusFilter = 'all'"
         >
-          全部 ({{ nodes.length }})
+          {{ t("sidebar.statusAll", { count: nodes.length }) }}
         </button>
         <button
           class="pill"
           :class="{ active: statusFilter === 'online' }"
           @click="statusFilter = 'online'"
         >
-          在线 ({{ statusCounts.online }})
+          {{ t("sidebar.statusOnline", { count: statusCounts.online }) }}
         </button>
         <button
           class="pill"
           :class="{ active: statusFilter === 'offline' }"
           @click="statusFilter = 'offline'"
         >
-          离线 ({{ statusCounts.offline }})
+          {{ t("sidebar.statusOffline", { count: statusCounts.offline }) }}
         </button>
         <button
           v-if="statusCounts.error > 0 || statusFilter === 'error'"
@@ -246,7 +248,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
           :class="{ active: statusFilter === 'error' }"
           @click="statusFilter = 'error'"
         >
-          异常 ({{ statusCounts.error }})
+          {{ t("sidebar.statusError", { count: statusCounts.error }) }}
         </button>
       </div>
 
@@ -256,7 +258,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
           :class="{ active: activeGroup === '__all__' }"
           @click="activeGroup = '__all__'"
         >
-          全部分组
+          {{ t("sidebar.allGroups") }}
         </button>
         <button
           v-for="g in groups"
@@ -270,11 +272,11 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
       </div>
 
       <div v-if="nodes.length > 0" class="toolbar-row" style="justify-content: space-between; font-size: 11px; color: var(--text-muted)">
-        <span>已勾选 {{ checkedNodeIds.length }} 台（批量执行）</span>
+        <span>{{ t("sidebar.selectedForBatch", { count: checkedNodeIds.length }) }}</span>
         <span style="display: inline-flex; gap: 6px">
-          <button class="pill" @click="checkOnlineNodes">勾选在线</button>
+          <button class="pill" @click="checkOnlineNodes">{{ t("common.selectOnline") }}</button>
           <button v-if="checkedNodeIds.length > 0" class="pill" @click="setCheckedNodes([])">
-            清空
+            {{ t("common.clear") }}
           </button>
         </span>
       </div>
@@ -282,7 +284,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
 
     <div class="node-list">
       <div v-if="filteredNodes.length === 0" class="empty-state" style="padding: 28px 10px">
-        <span>暂无匹配节点</span>
+        <span>{{ t("sidebar.noMatchingNodes") }}</span>
       </div>
 
       <div
@@ -296,7 +298,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
           <input
             type="checkbox"
             :checked="checkedNodeIds.includes(node.id)"
-            title="勾选用于多节点批量执行"
+            :title="t('sidebar.checkBatchTitle')"
             @click.stop="toggleCheckNode(node.id)"
           />
           <span class="status-dot" :class="runtimes[node.id]?.status || 'disconnected'" />
@@ -323,7 +325,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
                 (node.mqttNodeId || runtimes[node.id]?.info?.node_id)
               "
               class="badge"
-              :title="`目标 node_id: ${node.mqttNodeId || runtimes[node.id]?.info?.node_id}`"
+              :title="t('sidebar.targetNodeIdTitle', { id: node.mqttNodeId || runtimes[node.id]?.info?.node_id || '' })"
             >
               node: {{ node.mqttNodeId || runtimes[node.id]?.info?.node_id }}
             </span>
@@ -337,9 +339,9 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
             <span
               v-if="activityCounts[node.id]"
               class="badge badge-blue"
-              title="后台运行中的命令或文件传输数"
+              :title="t('sidebar.activeCountTitle')"
             >
-              活跃 {{ activityCounts[node.id] }}
+              {{ t("sidebar.activeCount", { count: activityCounts[node.id] }) }}
             </span>
           </div>
 
@@ -350,21 +352,21 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
             >
               {{
                 runtimes[node.id]?.status === "connected"
-                  ? "断开"
+                  ? t("common.disconnect")
                   : runtimes[node.id]?.status === "connecting"
-                    ? "连接中"
-                    : "连接"
+                    ? t("common.connecting")
+                    : t("common.connect")
               }}
             </button>
-            <button class="btn btn-sm btn-icon" title="克隆节点" @click="openCloneModal(node)">
+            <button class="btn btn-sm btn-icon" :title="t('sidebar.cloneNode')" @click="openCloneModal(node)">
               ⧉
             </button>
-            <button class="btn btn-sm btn-icon" title="编辑节点" @click="openEditModal(node)">
+            <button class="btn btn-sm btn-icon" :title="t('sidebar.editNode')" @click="openEditModal(node)">
               ✎
             </button>
             <button
               class="btn btn-sm btn-icon btn-danger-soft"
-              title="删除节点"
+              :title="t('sidebar.deleteNode')"
               @click="handleDeleteNode(node)"
             >
               ×

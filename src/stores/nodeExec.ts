@@ -9,6 +9,7 @@ import {
   type RemoteExecHandle,
   wrapScriptWithPwdTrap,
 } from "../client/nodeConnection.ts";
+import { t } from "../i18n/index.ts";
 import { connectNode } from "./nodeConn.ts";
 import {
   addFullLogBytes,
@@ -248,13 +249,13 @@ export async function runSessionCommand(
         appendSegment(
           record,
           "system",
-          `已更新会话环境变量: ${localEnv.pairs.map((p) => `${p.key}=${p.value}`).join(", ")}`,
+          t("execLog.envUpdated", { pairs: localEnv.pairs.map((p) => `${p.key}=${p.value}`).join(", ") }),
         );
       } else {
         for (const k of localEnv.keys) {
           unsetNodeEnv(nodeId, k);
         }
-        appendSegment(record, "system", `已移除会话环境变量: ${localEnv.keys.join(", ")}`);
+        appendSegment(record, "system", t("execLog.envUnset", { keys: localEnv.keys.join(", ") }));
       }
       record.status = "exited";
       record.exitCode = 0;
@@ -283,7 +284,7 @@ export async function runSessionCommand(
       record.reason = "connect_error";
       record.finishedAt = Date.now();
       record.durationMs = record.finishedAt - record.startedAt;
-      appendSegment(record, "stderr", `连接失败: ${(err as Error).message}`);
+      appendSegment(record, "stderr", t("execLog.connectFailed", { msg: (err as Error).message }));
       return record;
     }
   }
@@ -293,7 +294,7 @@ export async function runSessionCommand(
     record.finishedAt = Date.now();
     record.durationMs = record.finishedAt - record.startedAt;
     record.stdinOpen = false;
-    appendSegment(record, "stderr", "节点未连接");
+    appendSegment(record, "stderr", t("err.nodeNotConnected"));
     return record;
   }
 
@@ -419,7 +420,7 @@ export async function runSessionCommand(
         record.finishedAt = Date.now();
         record.durationMs = record.finishedAt - record.startedAt;
         record.stdinOpen = false;
-        appendSegment(record, "stderr", `\n[错误] ${err.message}`);
+        appendSegment(record, "stderr", `\n${t("execLog.error", { msg: err.message })}`);
       })
       .finally(() => {
         execHandles.delete(record.id);
@@ -432,7 +433,7 @@ export async function runSessionCommand(
     record.finishedAt = Date.now();
     record.durationMs = record.finishedAt - record.startedAt;
     record.stdinOpen = false;
-    appendSegment(record, "stderr", `执行请求失败: ${(err as Error).message}`);
+    appendSegment(record, "stderr", t("execLog.execFailed", { msg: (err as Error).message }));
   }
 
   return record;
@@ -441,7 +442,7 @@ export async function runSessionCommand(
 export async function sendExecStdin(recordId: string, data: string, eof = false): Promise<void> {
   const handle = execHandles.get(recordId);
   if (!handle) {
-    throw new Error("任务已结束或不存在");
+    throw new Error(t("err.taskNotFound"));
   }
   await handle.writeStdin(data, eof);
 }
@@ -449,7 +450,7 @@ export async function sendExecStdin(recordId: string, data: string, eof = false)
 export async function killExecTask(recordId: string): Promise<void> {
   const handle = execHandles.get(recordId);
   if (!handle) {
-    throw new Error("任务已结束或不存在");
+    throw new Error(t("err.taskNotFound"));
   }
   await handle.kill();
 }
@@ -501,15 +502,15 @@ export async function listRemoteDirectory(
   const rt = ensureRuntime(nodeId);
   const conn = connections.get(nodeId);
   if (!conn || conn.status !== "connected") {
-    throw new Error("节点未连接，请先连接节点或手动输入远端路径");
+    throw new Error(t("err.dirNotConnected"));
   }
   if (rt.info && Array.isArray(rt.info.caps) && !rt.info.caps.includes("exec")) {
-    throw new Error("该节点未启用 exec 能力，无法浏览远端目录，请手动输入路径");
+    throw new Error(t("err.dirNoExec"));
   }
 
   const targetDir = dirPath !== undefined && dirPath.length > 0 ? dirPath : rt.cwd || ".";
   if (targetDir.includes("\0")) {
-    throw new Error("远端路径包含非法 NUL 字符");
+    throw new Error(t("err.pathInvalidNul"));
   }
   const win = isWindowsOs(rt.info?.os);
   let handle: RemoteExecHandle;
@@ -561,7 +562,7 @@ export async function listRemoteDirectory(
   const res = await handle.wait();
   if (res.exitCode !== 0) {
     const errText = (res.stderr || res.stdout || "").trim();
-    throw new Error(errText || `无法读取目录（exit ${res.exitCode}）`);
+    throw new Error(errText || t("err.dirReadFailed", { code: res.exitCode }));
   }
 
   let resolvedCwd = targetDir;
@@ -633,7 +634,7 @@ export async function runBatchCommand(
           if (ctrl.cancelled) {
             item.status = "error";
             item.reason = "cancelled";
-            item.error = "已取消";
+            item.error = t("err.cancelled");
             return;
           }
           let conn = connections.get(item.nodeId);
@@ -644,18 +645,18 @@ export async function runBatchCommand(
           if (ctrl.cancelled) {
             item.status = "error";
             item.reason = "cancelled";
-            item.error = "已取消";
+            item.error = t("err.cancelled");
             return;
           }
           if (!nodes.value.some((n) => n.id === item.nodeId)) {
-            throw new Error("节点已删除");
+            throw new Error(t("err.nodeDeleted"));
           }
           if (!conn) {
-            throw new Error("节点未连接");
+            throw new Error(t("err.nodeNotConnected"));
           }
           const rt = runtimes[item.nodeId];
           if (!rt) {
-            throw new Error("节点已删除");
+            throw new Error(t("err.nodeDeleted"));
           }
           const stdoutChunks: string[] = [];
           const stderrChunks: string[] = [];
@@ -737,10 +738,10 @@ export async function runBatchCommand(
             stopped = true;
             flushOutput();
             void handle.kill().catch(() => {});
-            handle.onDisconnect("已取消");
+            handle.onDisconnect(t("err.cancelled"));
             item.status = "error";
             item.reason = "cancelled";
-            item.error = "已取消";
+            item.error = t("err.cancelled");
             return;
           }
           ctrl.handles.add(handle);

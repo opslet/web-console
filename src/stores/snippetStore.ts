@@ -2,6 +2,7 @@
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
 import { ref } from "vue";
+import { t } from "../i18n/index.ts";
 
 const SNIPPETS_STORAGE_KEY = "opslet.snippets.v1";
 const MAX_SNIPPETS = 200;
@@ -68,11 +69,11 @@ const snippets = ref<CommandSnippet[]>(safeLoadSnippets());
 
 export function addSnippet(input: Omit<CommandSnippet, "id">): CommandSnippet {
   if (snippets.value.length >= MAX_SNIPPETS) {
-    throw new Error(`快捷指令模板数量已达上限（最多 ${MAX_SNIPPETS} 条）`);
+    throw new Error(t("snippets.errLimit", { max: MAX_SNIPPETS }));
   }
   const name = input.name.trim();
-  if (!name) throw new Error("模板名称不能为空");
-  if (!input.command.trim()) throw new Error("命令内容不能为空");
+  if (!name) throw new Error(t("snippets.errNameEmpty"));
+  if (!input.command.trim()) throw new Error(t("snippets.errCmdEmpty"));
   const item: CommandSnippet = {
     id: generateSnippetId(),
     name: name.slice(0, 128),
@@ -89,11 +90,11 @@ export function updateSnippet(id: string, patch: Partial<Omit<CommandSnippet, "i
   if (!target) return;
   if (patch.name !== undefined) {
     const trimmed = patch.name.trim();
-    if (!trimmed) throw new Error("模板名称不能为空");
+    if (!trimmed) throw new Error(t("snippets.errNameEmpty"));
     target.name = trimmed.slice(0, 128);
   }
   if (patch.command !== undefined) {
-    if (!patch.command.trim()) throw new Error("命令内容不能为空");
+    if (!patch.command.trim()) throw new Error(t("snippets.errCmdEmpty"));
     target.command = patch.command;
   }
   if (patch.isScript !== undefined) {
