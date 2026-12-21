@@ -11,6 +11,8 @@ import {
   isValidMqttPrefix,
   isValidNodeId,
 } from "../proto/mqtt.ts";
+import { randomBytes } from "../proto/sec.ts";
+import { bytesToHex } from "../proto/sha256.ts";
 import {
   addNode,
   type ManagedNode,
@@ -88,6 +90,15 @@ function clearSecrets(): void {
   formToken.value = "";
   formMqttPassword.value = "";
   showToken.value = false;
+}
+
+function generateRandomToken(): void {
+  try {
+    formToken.value = bytesToHex(randomBytes(16));
+    showToken.value = true;
+  } catch (err) {
+    formError.value = (err as Error).message;
+  }
 }
 
 let removeEscape: (() => void) | null = null;
@@ -370,6 +381,14 @@ function submitNodeForm(): void {
               :type="showToken ? 'text' : 'password'"
               :placeholder="t('nodeForm.tokenPlaceholder')"
             />
+            <button
+              class="btn btn-sm"
+              type="button"
+              :title="t('nodeForm.generateTokenTitle')"
+              @click="generateRandomToken"
+            >
+              {{ t("nodeForm.generateToken") }}
+            </button>
             <button class="btn btn-sm" type="button" @click="showToken = !showToken">
               {{ showToken ? t("common.hide") : t("common.show") }}
             </button>

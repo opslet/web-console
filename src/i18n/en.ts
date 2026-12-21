@@ -130,6 +130,8 @@ export const en = {
   "nodeForm.mqttHint": "Connects via MQTT 3.1.1 over WebSocket. Password uses the storage policy below.",
   "nodeForm.token": "Token",
   "nodeForm.tokenPlaceholder": "Enter node token",
+  "nodeForm.generateToken": "Generate",
+  "nodeForm.generateTokenTitle": "Generate a random 32-char hex token",
   "nodeForm.credStorage": "Credential Storage",
   "nodeForm.storageMemory": "Memory only (cleared on reload)",
   "nodeForm.storageSession": "sessionStorage (cleared when tab closes)",

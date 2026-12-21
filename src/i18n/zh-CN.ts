@@ -132,6 +132,8 @@ export const zhCN: Record<MessageKey, string> = {
   "nodeForm.mqttHint": "通过 WebSocket (MQTT 3.1.1) 连接 Broker，密码复用下方凭证存储策略。",
   "nodeForm.token": "Token",
   "nodeForm.tokenPlaceholder": "输入节点 Token",
+  "nodeForm.generateToken": "生成",
+  "nodeForm.generateTokenTitle": "生成 32 位随机十六进制 Token",
   "nodeForm.credStorage": "凭证存储",
   "nodeForm.storageMemory": "仅内存（刷新即清除）",
   "nodeForm.storageSession": "sessionStorage（关闭标签页清除）",
