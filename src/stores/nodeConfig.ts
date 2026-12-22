@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
-import type { TransportPreference } from "../client/nodeConnection.ts";
+import { buildHttpBase, type TransportPreference } from "../client/nodeConnection.ts";
 import { t } from "../i18n/index.ts";
 import {
+  buildMqttWsUrl,
   isValidMqttEndpoint,
   isValidMqttPrefix,
   isValidNodeId as isValidMqttNodeId,
@@ -28,12 +29,78 @@ import {
 import { type ManagedNode, MAX_IMPORT_NODES } from "./nodeTypes.ts";
 import { exportSnippetsData, importSnippetsData } from "./snippetStore.ts";
 
+export interface NodeTargetInput {
+  group?: string;
+  endpoint: string;
+  preferTransport?: TransportPreference;
+  mqttNodeId?: string;
+  mqttPrefix?: string;
+}
+
+export interface ImportDuplicateItem {
+  index: number;
+  name: string;
+  reason: "existing" | "internal";
+  conflictName: string;
+}
+
+export interface ImportNodesPreview {
+  total: number;
+  toAdd: number;
+  toUpdate: number;
+  duplicates: ImportDuplicateItem[];
+  snippetsCount: number;
+}
+
+export function getNodeTargetKey(input: NodeTargetInput): string | null {
+  const endpoint = input.endpoint.trim();
+  if (!endpoint) return null;
+  const group = input.group?.trim() ?? "";
+  const pref = input.preferTransport ?? "auto";
+  if (pref === "mqtt") {
+    const nodeId = input.mqttNodeId?.trim() ?? "";
+    const prefix = input.mqttPrefix?.trim() || "opslet";
+    if (!isValidMqttNodeId(nodeId) || !isValidMqttPrefix(prefix)) {
+      return null;
+    }
+    try {
+      return JSON.stringify([group, "mqtt", buildMqttWsUrl(endpoint), prefix, nodeId]);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return JSON.stringify([group, "direct", buildHttpBase(endpoint)]);
+  } catch {
+    return null;
+  }
+}
+
+export function findDuplicateNode(
+  input: NodeTargetInput,
+  excludeId?: string,
+): ManagedNode | null {
+  const key = getNodeTargetKey(input);
+  if (!key) return null;
+  for (const existing of nodes.value) {
+    if (excludeId && existing.id === excludeId) continue;
+    if (getNodeTargetKey(existing) === key) {
+      return existing;
+    }
+  }
+  return null;
+}
+
 export function addNode(input: Omit<ManagedNode, "id">): ManagedNode {
   const pref = input.preferTransport ?? "auto";
   const mqttUsername = input.mqttUsername?.trim() || undefined;
   const mqttPassword = input.mqttPassword ?? "";
   if (pref === "mqtt" && mqttPassword && !mqttUsername) {
     throw new Error(t("nodeForm.errMqttPassNeedsUser"));
+  }
+  const dup = findDuplicateNode(input);
+  if (dup) {
+    throw new Error(t("nodeForm.errDuplicateNode", { name: dup.name }));
   }
   const tokenStorage = resolveTokenStorageMode(input);
   const node: ManagedNode = {
@@ -62,13 +129,32 @@ export function addNode(input: Omit<ManagedNode, "id">): ManagedNode {
 export function updateNode(id: string, patch: Partial<Omit<ManagedNode, "id">>): void {
   const target = nodes.value.find((n) => n.id === id);
   if (!target) return;
+  const nextGroup = "group" in patch ? (patch.group?.trim() || undefined) : target.group;
   const nextTransport = patch.preferTransport ?? target.preferTransport;
+  const nextEndpoint = patch.endpoint !== undefined ? patch.endpoint.trim() : target.endpoint;
+  const nextMqttNodeId =
+    "mqttNodeId" in patch ? (patch.mqttNodeId?.trim() || undefined) : target.mqttNodeId;
+  const nextMqttPrefix =
+    "mqttPrefix" in patch ? (patch.mqttPrefix?.trim() || undefined) : target.mqttPrefix;
   const nextUsername =
     "mqttUsername" in patch ? (patch.mqttUsername?.trim() || undefined) : target.mqttUsername;
   const nextPassword =
     "mqttPassword" in patch ? (patch.mqttPassword ?? "") : (target.mqttPassword ?? "");
   if (nextTransport === "mqtt" && nextPassword && !nextUsername) {
     throw new Error(t("nodeForm.errMqttPassNeedsUser"));
+  }
+  const dup = findDuplicateNode(
+    {
+      group: nextGroup,
+      endpoint: nextEndpoint,
+      preferTransport: nextTransport,
+      mqttNodeId: nextMqttNodeId,
+      mqttPrefix: nextMqttPrefix,
+    },
+    id,
+  );
+  if (dup) {
+    throw new Error(t("nodeForm.errDuplicateNode", { name: dup.name }));
   }
   const endpointChanged =
     (patch.endpoint !== undefined && patch.endpoint.trim() !== target.endpoint) ||
@@ -169,10 +255,24 @@ export function exportNodesJson(includeTokens: boolean, includeSnippets = false)
   return JSON.stringify(payload, null, 2);
 }
 
-export function importNodesJson(
-  jsonText: string,
-  mode: "merge" | "replace",
-): { added: number; updated: number; snippetsImported: number } {
+interface ParsedImportPayload {
+  incoming: ManagedNode[];
+  snippets?: unknown[];
+}
+
+interface PlannedImportOp {
+  kind: "add" | "update";
+  item: ManagedNode;
+  existingId?: string;
+}
+
+interface PlannedImport {
+  ops: PlannedImportOp[];
+  duplicates: ImportDuplicateItem[];
+  snippets?: unknown[];
+}
+
+function parseImportPayload(jsonText: string): ParsedImportPayload {
   const parsed = JSON.parse(jsonText) as unknown;
   const rawList = Array.isArray(parsed)
     ? parsed
@@ -308,6 +408,127 @@ export function importNodesJson(
     };
   });
 
+  const snippets =
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    Array.isArray((parsed as Record<string, unknown>).snippets)
+      ? ((parsed as Record<string, unknown>).snippets as unknown[])
+      : undefined;
+
+  return { incoming, snippets };
+}
+
+function planImportNodes(jsonText: string, mode: "merge" | "replace"): PlannedImport {
+  const { incoming, snippets } = parseImportPayload(jsonText);
+  const existingById = new Map<string, ManagedNode>();
+  type TargetOwner = { id: string; name: string; source: "existing" | "import" };
+  const occupied = new Map<string, TargetOwner[]>();
+  const existingKeyById = new Map<string, string>();
+
+  const addOwner = (key: string, owner: TargetOwner): void => {
+    const list = occupied.get(key);
+    if (list) list.push(owner);
+    else occupied.set(key, [owner]);
+  };
+
+  const removeOwner = (key: string, ownerId: string): void => {
+    const list = occupied.get(key);
+    if (!list) return;
+    const next = list.filter((o) => o.id !== ownerId);
+    if (next.length > 0) occupied.set(key, next);
+    else occupied.delete(key);
+  };
+
+  if (mode === "merge") {
+    for (const existing of nodes.value) {
+      existingById.set(existing.id, existing);
+      const key = getNodeTargetKey(existing);
+      if (key) {
+        existingKeyById.set(existing.id, key);
+        addOwner(key, { id: existing.id, name: existing.name, source: "existing" });
+      }
+    }
+  }
+
+  const ops: PlannedImportOp[] = [];
+  const duplicates: ImportDuplicateItem[] = [];
+
+  for (let i = 0; i < incoming.length; i += 1) {
+    const item = incoming[i];
+    const index = i + 1;
+    const key = getNodeTargetKey(item);
+    const byId = mode === "merge" ? existingById.get(item.id) : undefined;
+
+    if (byId) {
+      const conflict = key ? occupied.get(key)?.find((o) => o.id !== byId.id) : undefined;
+      if (conflict) {
+        duplicates.push({
+          index,
+          name: item.name,
+          reason: conflict.source === "existing" ? "existing" : "internal",
+          conflictName: conflict.name,
+        });
+        continue;
+      }
+      const prevKey = existingKeyById.get(byId.id);
+      if (prevKey) {
+        removeOwner(prevKey, byId.id);
+      }
+      if (key) {
+        addOwner(key, { id: byId.id, name: item.name, source: "import" });
+        existingKeyById.set(byId.id, key);
+      } else {
+        existingKeyById.delete(byId.id);
+      }
+      ops.push({ kind: "update", item, existingId: byId.id });
+    } else {
+      const conflict = key ? occupied.get(key)?.[0] : undefined;
+      if (conflict) {
+        duplicates.push({
+          index,
+          name: item.name,
+          reason: conflict.source === "existing" ? "existing" : "internal",
+          conflictName: conflict.name,
+        });
+        continue;
+      }
+      if (key) {
+        addOwner(key, { id: item.id, name: item.name, source: "import" });
+      }
+      ops.push({ kind: "add", item });
+    }
+  }
+
+  return { ops, duplicates, snippets };
+}
+
+export function previewImportNodesJson(
+  jsonText: string,
+  mode: "merge" | "replace",
+): ImportNodesPreview {
+  const plan = planImportNodes(jsonText, mode);
+  let toAdd = 0;
+  let toUpdate = 0;
+  for (const op of plan.ops) {
+    if (op.kind === "add") toAdd += 1;
+    else toUpdate += 1;
+  }
+  return {
+    total: plan.ops.length + plan.duplicates.length,
+    toAdd,
+    toUpdate,
+    duplicates: plan.duplicates,
+    snippetsCount: plan.snippets?.length ?? 0,
+  };
+}
+
+export function importNodesJson(
+  jsonText: string,
+  mode: "merge" | "replace",
+): { added: number; updated: number; skipped: number; snippetsImported: number } {
+  const plan = planImportNodes(jsonText, mode);
+
   if (mode === "replace") {
     for (const old of [...nodes.value]) {
       removeNode(old.id);
@@ -316,54 +537,47 @@ export function importNodesJson(
 
   let added = 0;
   let updated = 0;
-  for (const item of incoming) {
-    const byId = nodes.value.find((n) => n.id === item.id);
-    const byEndpoint = nodes.value.find((n) => n.endpoint === item.endpoint && n.name === item.name);
-    const existing = byId ?? byEndpoint;
-    if (existing) {
-      const mergedMqttPassword =
-        item.preferTransport === "mqtt" && item.mqttUsername
-          ? item.mqttPassword ||
-            (item.mqttUsername === existing.mqttUsername ? (existing.mqttPassword ?? "") : "")
-          : "";
-      updateNode(existing.id, {
-        name: item.name,
-        group: item.group,
-        endpoint: item.endpoint,
-        token: item.token || existing.token,
-        ...(item.token || item.mqttPassword
-          ? { rememberToken: false, tokenStorage: "memory" }
-          : {}),
-        preferTransport: item.preferTransport,
-        mqttNodeId: item.mqttNodeId,
-        mqttPrefix: item.mqttPrefix,
-        mqttUsername: item.mqttUsername,
-        mqttPassword: mergedMqttPassword,
-      });
-      updated += 1;
-    } else {
-      nodes.value.push(item);
-      runtimes[item.id] = createEmptyRuntime();
-      added += 1;
+  for (const op of plan.ops) {
+    const item = op.item;
+    if (op.kind === "update" && op.existingId) {
+      const existing = nodes.value.find((n) => n.id === op.existingId);
+      if (existing) {
+        const mergedMqttPassword =
+          item.preferTransport === "mqtt" && item.mqttUsername
+            ? item.mqttPassword ||
+              (item.mqttUsername === existing.mqttUsername ? (existing.mqttPassword ?? "") : "")
+            : "";
+        updateNode(existing.id, {
+          name: item.name,
+          group: item.group,
+          endpoint: item.endpoint,
+          token: item.token || existing.token,
+          ...(item.token || item.mqttPassword
+            ? { rememberToken: false, tokenStorage: "memory" }
+            : {}),
+          preferTransport: item.preferTransport,
+          mqttNodeId: item.mqttNodeId,
+          mqttPrefix: item.mqttPrefix,
+          mqttUsername: item.mqttUsername,
+          mqttPassword: mergedMqttPassword,
+        });
+        updated += 1;
+        continue;
+      }
     }
+    nodes.value.push(item);
+    runtimes[item.id] = createEmptyRuntime();
+    added += 1;
   }
 
   let snippetsImported = 0;
-  if (
-    parsed &&
-    typeof parsed === "object" &&
-    !Array.isArray(parsed) &&
-    Array.isArray((parsed as Record<string, unknown>).snippets)
-  ) {
-    snippetsImported = importSnippetsData(
-      (parsed as Record<string, unknown>).snippets as unknown[],
-      mode,
-    );
+  if (plan.snippets) {
+    snippetsImported = importSnippetsData(plan.snippets, mode);
   }
 
   if (!selectedNodeId.value && nodes.value.length > 0) {
     selectedNodeId.value = nodes.value[0].id;
   }
   persist();
-  return { added, updated, snippetsImported };
+  return { added, updated, skipped: plan.duplicates.length, snippetsImported };
 }

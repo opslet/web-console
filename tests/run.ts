@@ -74,10 +74,14 @@ import {
   addNode,
   appendSegment,
   exportNodesJson,
+  findDuplicateNode,
   getFullExecLog,
+  getNodeTargetKey,
   importNodesJson,
   MAX_DISPLAY_BYTES,
+  previewImportNodesJson,
   removeNode,
+  updateNode,
   useNodeStore,
   type ExecHistoryRecord,
 } from "../src/stores/nodeStore.ts";
@@ -1450,6 +1454,245 @@ async function main(): Promise<void> {
           configurable: true,
           writable: true,
         });
+      }
+    }
+  });
+
+  await test("duplicate node guard and import deduplication (direct, MQTT, merge/replace, legacy duplicates)", () => {
+    const { nodes } = useNodeStore();
+    for (const existing of [...nodes.value]) {
+      removeNode(existing.id);
+    }
+
+    try {
+      // Target key normalization: direct cross-transport, default port, trailing slash, /v1/ws, scheme distinction
+      assert.equal(
+        getNodeTargetKey({ endpoint: "http://Example.COM:80/", preferTransport: "auto" }),
+        getNodeTargetKey({ endpoint: "ws://example.com/v1/ws", preferTransport: "ws" }),
+      );
+      assert.equal(
+        getNodeTargetKey({ endpoint: "127.0.0.1:8380", preferTransport: "http" }),
+        getNodeTargetKey({ endpoint: "http://127.0.0.1:8380/", preferTransport: "auto" }),
+      );
+      assert.ok(
+        getNodeTargetKey({ endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }) !==
+          getNodeTargetKey({ endpoint: "https://127.0.0.1:8380", preferTransport: "auto" }),
+      );
+
+      // Target key normalization: MQTT triple, default prefix, no delimiter collision with '|'
+      assert.equal(
+        getNodeTargetKey({ endpoint: "127.0.0.1:9001/mqtt", preferTransport: "mqtt", mqttNodeId: "r1" }),
+        getNodeTargetKey({
+          endpoint: "ws://127.0.0.1:9001/mqtt",
+          preferTransport: "mqtt",
+          mqttNodeId: "r1",
+          mqttPrefix: "opslet",
+        }),
+      );
+      assert.ok(
+        getNodeTargetKey({
+          endpoint: "ws://127.0.0.1:9001/a",
+          preferTransport: "mqtt",
+          mqttPrefix: "b|c",
+          mqttNodeId: "d",
+        }) !==
+          getNodeTargetKey({
+            endpoint: "ws://127.0.0.1:9001/a|b",
+            preferTransport: "mqtt",
+            mqttPrefix: "c",
+            mqttNodeId: "d",
+          }),
+      );
+
+      // Group scoping: ungrouped vs grouped, different groups, case-sensitive group names
+      assert.equal(
+        getNodeTargetKey({ group: "  ", endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }),
+        getNodeTargetKey({ endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }),
+      );
+      assert.ok(
+        getNodeTargetKey({ group: "prod", endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }) !==
+          getNodeTargetKey({ endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }),
+      );
+      assert.ok(
+        getNodeTargetKey({ group: "prod", endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }) !==
+          getNodeTargetKey({ group: "Prod", endpoint: "http://127.0.0.1:8380", preferTransport: "auto" }),
+      );
+
+      // addNode / updateNode duplicate interception (scoped by group)
+      const d1 = addNode({
+        name: "Direct-1",
+        endpoint: "http://127.0.0.1:8380/",
+        token: "tok-1",
+        preferTransport: "auto",
+      });
+      assert.throws(
+        () =>
+          addNode({
+            name: "Direct-dup",
+            endpoint: "ws://127.0.0.1:8380/v1/ws",
+            token: "tok-2",
+            preferTransport: "http",
+          }),
+        /Direct-1/,
+      );
+      // Same endpoint in a different group is allowed; duplicate within that same group is blocked
+      const d1Prod = addNode({
+        name: "Direct-1-prod",
+        group: "prod",
+        endpoint: "ws://127.0.0.1:8380/v1/ws",
+        token: "tok-prod",
+        preferTransport: "http",
+      });
+      assert.throws(
+        () =>
+          addNode({
+            name: "Direct-1-prod-dup",
+            group: "prod",
+            endpoint: "http://127.0.0.1:8380",
+            token: "tok-prod-2",
+            preferTransport: "auto",
+          }),
+        /Direct-1-prod/,
+      );
+      // Moving a node into another group that already has the same target must be blocked
+      assert.throws(() => updateNode(d1Prod.id, { group: "" }), /Direct-1/);
+      assert.equal(nodes.value.find((n) => n.id === d1Prod.id)?.group, "prod");
+      removeNode(d1Prod.id);
+
+      // Direct and MQTT on different protocols do not collide
+      addNode({
+        name: "Mqtt-1",
+        endpoint: "ws://127.0.0.1:9001/mqtt",
+        token: "tok-m1",
+        preferTransport: "mqtt",
+        mqttNodeId: "node-1",
+        mqttPrefix: "opslet",
+      });
+      assert.throws(
+        () =>
+          addNode({
+            name: "Mqtt-dup",
+            endpoint: "127.0.0.1:9001/mqtt",
+            token: "tok-m2",
+            preferTransport: "mqtt",
+            mqttNodeId: "node-1",
+          }),
+        /Mqtt-1/,
+      );
+      const m2 = addNode({
+        name: "Mqtt-2",
+        endpoint: "ws://127.0.0.1:9001/mqtt",
+        token: "tok-m2",
+        preferTransport: "mqtt",
+        mqttNodeId: "node-2",
+        mqttPrefix: "opslet",
+      });
+
+      // Self update succeeds; colliding update fails without mutating target
+      assert.equal(findDuplicateNode({ endpoint: "127.0.0.1:8380", preferTransport: "ws" }, d1.id), null);
+      updateNode(m2.id, { name: "Mqtt-2-renamed" });
+      assert.throws(() => updateNode(m2.id, { mqttNodeId: "node-1" }), /Mqtt-1/);
+      assert.equal(nodes.value.find((n) => n.id === m2.id)?.mqttNodeId, "node-2");
+
+      // Import preview + deduplicated merge (keep existing untouched, keep first internal; allow cross-group)
+      const mergePayload = JSON.stringify({
+        nodes: [
+          { name: "ConflictDirect", endpoint: "127.0.0.1:8380", token: "override", preferTransport: "http" },
+          { name: "CrossGroupDirect", group: "edge", endpoint: "127.0.0.1:8380", token: "t-edge", preferTransport: "http" },
+          { name: "Fresh-1", endpoint: "http://10.0.0.1:8380", token: "t1", preferTransport: "auto" },
+          { name: "Fresh-1-dup", endpoint: "ws://10.0.0.1:8380/v1/ws", token: "t2", preferTransport: "ws" },
+          { name: "ConflictMqtt", endpoint: "ws://127.0.0.1:9001/mqtt", preferTransport: "mqtt", mqttNodeId: "node-1" },
+          {
+            id: m2.id,
+            name: "Mqtt-2-updated",
+            endpoint: "ws://127.0.0.1:9001/mqtt",
+            preferTransport: "mqtt",
+            mqttNodeId: "node-2",
+            mqttPrefix: "opslet",
+          },
+          // Same id trying to collide with m1 must be flagged and skipped
+          {
+            id: d1.id,
+            name: "Direct-to-Mqtt-conflict",
+            endpoint: "ws://127.0.0.1:9001/mqtt",
+            preferTransport: "mqtt",
+            mqttNodeId: "node-1",
+            mqttPrefix: "opslet",
+          },
+        ],
+      });
+      const mergePreview = previewImportNodesJson(mergePayload, "merge");
+      assert.equal(mergePreview.toAdd, 2);
+      assert.equal(mergePreview.toUpdate, 1);
+      assert.equal(mergePreview.duplicates.length, 4);
+      assert.equal(mergePreview.duplicates[0].reason, "existing");
+      assert.equal(mergePreview.duplicates[1].reason, "internal");
+      assert.equal(mergePreview.duplicates[2].reason, "existing");
+      assert.equal(mergePreview.duplicates[3].reason, "existing");
+
+      const mergeRes = importNodesJson(mergePayload, "merge");
+      assert.deepEqual(mergeRes, { added: 2, updated: 1, skipped: 4, snippetsImported: 0 });
+      assert.equal(nodes.value.find((n) => n.id === d1.id)?.name, "Direct-1");
+      assert.equal(nodes.value.find((n) => n.id === d1.id)?.token, "tok-1");
+      assert.equal(nodes.value.find((n) => n.id === m2.id)?.name, "Mqtt-2-updated");
+      assert.ok(nodes.value.some((n) => n.name === "CrossGroupDirect" && n.group === "edge"));
+
+      // Legacy duplicate data already in store: merge must neither throw mid-way nor allow new duplicate
+      const legacyId = "legacy-dup-b";
+      nodes.value.push({
+        id: legacyId,
+        name: "Direct-1-legacy-dup",
+        endpoint: "http://127.0.0.1:8380",
+        token: "tok-legacy",
+        preferTransport: "auto",
+      });
+      // Case A: updating d1 at same target must detect conflict with legacyId instead of throwing in updateNode
+      const legacySameTargetPayload = JSON.stringify({
+        nodes: [
+          { name: "Extra-ok", endpoint: "http://10.0.0.9:8380", preferTransport: "auto" },
+          { id: d1.id, name: "Direct-1-edit", endpoint: "http://127.0.0.1:8380", preferTransport: "auto" },
+        ],
+      });
+      const legacyPreviewA = previewImportNodesJson(legacySameTargetPayload, "merge");
+      assert.equal(legacyPreviewA.toAdd, 1);
+      assert.equal(legacyPreviewA.toUpdate, 0);
+      assert.equal(legacyPreviewA.duplicates.length, 1);
+      assert.equal(legacyPreviewA.duplicates[0].conflictName, "Direct-1-legacy-dup");
+      const legacyResA = importNodesJson(legacySameTargetPayload, "merge");
+      assert.deepEqual(legacyResA, { added: 1, updated: 0, skipped: 1, snippetsImported: 0 });
+
+      // Case B: migrating d1 away from 8380 while legacyId still occupies 8380 must still block new 8380 node
+      const legacyMigratePayload = JSON.stringify({
+        nodes: [
+          { id: d1.id, name: "Direct-1-moved", endpoint: "http://10.0.0.2:8380", preferTransport: "auto" },
+          { name: "Sneaky-dup", endpoint: "http://127.0.0.1:8380", preferTransport: "http" },
+        ],
+      });
+      const legacyPreviewB = previewImportNodesJson(legacyMigratePayload, "merge");
+      assert.equal(legacyPreviewB.toUpdate, 1);
+      assert.equal(legacyPreviewB.toAdd, 0);
+      assert.equal(legacyPreviewB.duplicates.length, 1);
+      const legacyResB = importNodesJson(legacyMigratePayload, "merge");
+      assert.deepEqual(legacyResB, { added: 0, updated: 1, skipped: 1, snippetsImported: 0 });
+
+      // Replace mode: ignores previous nodes, only deduplicates internal duplicates
+      const replacePayload = JSON.stringify({
+        nodes: [
+          { name: "R1", endpoint: "http://10.1.0.1:8380", preferTransport: "auto" },
+          { name: "R1-dup", endpoint: "10.1.0.1:8380/", preferTransport: "http" },
+          { name: "R2", endpoint: "ws://127.0.0.1:9001/mqtt", preferTransport: "mqtt", mqttNodeId: "n1" },
+        ],
+      });
+      const replacePreview = previewImportNodesJson(replacePayload, "replace");
+      assert.equal(replacePreview.toAdd, 2);
+      assert.equal(replacePreview.duplicates.length, 1);
+      assert.equal(replacePreview.duplicates[0].reason, "internal");
+      const replaceRes = importNodesJson(replacePayload, "replace");
+      assert.deepEqual(replaceRes, { added: 2, updated: 0, skipped: 1, snippetsImported: 0 });
+      assert.equal(nodes.value.length, 2);
+    } finally {
+      for (const existing of [...nodes.value]) {
+        removeNode(existing.id);
       }
     }
   });

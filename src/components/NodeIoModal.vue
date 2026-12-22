@@ -4,9 +4,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "../i18n/index.ts";
-import { exportNodesJson, importNodesJson } from "../stores/nodeStore.ts";
+import {
+  exportNodesJson,
+  type ImportDuplicateItem,
+  importNodesJson,
+  previewImportNodesJson,
+} from "../stores/nodeStore.ts";
 import { useSnippetStore } from "../stores/snippetStore.ts";
-import { copyToClipboard, pushEscapeHandler, showToast } from "../stores/uiStore.ts";
+import {
+  copyToClipboard,
+  pushEscapeHandler,
+  requestConfirm,
+  showToast,
+} from "../stores/uiStore.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
 
 const { t } = useI18n();
@@ -26,6 +36,7 @@ const includeTokens = ref(false);
 const includeSnippets = ref(true);
 const importText = ref("");
 const importMode = ref<"merge" | "replace">("merge");
+const confirming = ref(false);
 const ioFeedback = ref("");
 const ioError = ref("");
 
@@ -95,19 +106,85 @@ function handleImportFile(ev: Event): void {
   input.value = "";
 }
 
-function submitImport(): void {
+function formatDuplicateConfirmMessage(
+  duplicates: ImportDuplicateItem[],
+  mode: "merge" | "replace",
+): string {
+  const MAX_LIST = 5;
+  const lines = [
+    t("nodeIo.dupConfirmIntro", { count: duplicates.length }),
+    "",
+    ...duplicates.slice(0, MAX_LIST).map((d) =>
+      d.reason === "existing"
+        ? t("nodeIo.dupReasonExisting", {
+            index: d.index,
+            name: d.name,
+            conflict: d.conflictName,
+          })
+        : t("nodeIo.dupReasonInternal", {
+            index: d.index,
+            name: d.name,
+            conflict: d.conflictName,
+          }),
+    ),
+  ];
+  if (duplicates.length > MAX_LIST) {
+    lines.push(t("nodeIo.dupConfirmMore", { count: duplicates.length - MAX_LIST }));
+  }
+  lines.push(
+    "",
+    mode === "replace" ? t("nodeIo.dupConfirmHintReplace") : t("nodeIo.dupConfirmHintMerge"),
+  );
+  return lines.join("\n");
+}
+
+async function submitImport(): Promise<void> {
+  if (confirming.value) return;
   ioError.value = "";
   ioFeedback.value = "";
+  const rawText = importText.value;
+  const mode = importMode.value;
   try {
-    const res = importNodesJson(importText.value, importMode.value);
-    ioFeedback.value =
-      res.snippetsImported > 0
-        ? t("nodeIo.importResultWithSnippets", {
-            added: res.added,
-            updated: res.updated,
-            snippets: res.snippetsImported,
-          })
-        : t("nodeIo.importResult", { added: res.added, updated: res.updated });
+    const preview = previewImportNodesJson(rawText, mode);
+    if (preview.duplicates.length > 0) {
+      confirming.value = true;
+      let accepted = false;
+      try {
+        accepted = await requestConfirm({
+          title: t("nodeIo.dupConfirmTitle"),
+          message: formatDuplicateConfirmMessage(preview.duplicates, mode),
+          confirmLabel: t("nodeIo.dupConfirmAction"),
+        });
+      } finally {
+        confirming.value = false;
+      }
+      if (!accepted || !props.open) return;
+    }
+    const res = importNodesJson(rawText, mode);
+    if (res.skipped > 0) {
+      ioFeedback.value =
+        res.snippetsImported > 0
+          ? t("nodeIo.importResultWithSkippedAndSnippets", {
+              added: res.added,
+              updated: res.updated,
+              skipped: res.skipped,
+              snippets: res.snippetsImported,
+            })
+          : t("nodeIo.importResultWithSkipped", {
+              added: res.added,
+              updated: res.updated,
+              skipped: res.skipped,
+            });
+    } else {
+      ioFeedback.value =
+        res.snippetsImported > 0
+          ? t("nodeIo.importResultWithSnippets", {
+              added: res.added,
+              updated: res.updated,
+              snippets: res.snippetsImported,
+            })
+          : t("nodeIo.importResult", { added: res.added, updated: res.updated });
+    }
     showToast(ioFeedback.value, "success");
   } catch (err) {
     ioError.value = (err as Error).message;
@@ -195,7 +272,12 @@ function submitImport(): void {
         </div>
         <div class="modal-actions">
           <button class="btn" type="button" @click="close">{{ t("common.close") }}</button>
-          <button class="btn btn-primary" type="button" :disabled="!importText.trim()" @click="submitImport">
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="!importText.trim() || confirming"
+            @click="submitImport"
+          >
             {{ t("nodeIo.submitImport") }}
           </button>
         </div>

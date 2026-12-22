@@ -15,6 +15,7 @@ import { randomBytes } from "../proto/sec.ts";
 import { bytesToHex } from "../proto/sha256.ts";
 import {
   addNode,
+  findDuplicateNode,
   type ManagedNode,
   resolveTokenStorageMode,
   selectNode,
@@ -225,6 +226,20 @@ function submitNodeForm(): void {
       return;
     }
   }
+  const dup = findDuplicateNode(
+    {
+      group: formGroup.value.trim() || undefined,
+      endpoint: ep,
+      preferTransport: formTransport.value,
+      mqttNodeId: isMqtt ? formMqttNodeId.value.trim() : undefined,
+      mqttPrefix: isMqtt ? formMqttPrefix.value.trim() || "opslet" : undefined,
+    },
+    props.editingNode?.id,
+  );
+  if (dup) {
+    formError.value = t("nodeForm.errDuplicateNode", { name: dup.name });
+    return;
+  }
   if (!formToken.value) {
     formError.value = t("nodeForm.errTokenRequired");
     return;
@@ -243,31 +258,36 @@ function submitNodeForm(): void {
         mqttPassword: "",
       };
   const storage = formTokenStorage.value;
-  if (props.editingNode) {
-    updateNode(props.editingNode.id, {
-      name: formName.value.trim() || ep,
-      group: formGroup.value.trim(),
-      endpoint: ep,
-      token: formToken.value,
-      tokenStorage: storage,
-      rememberToken: storage === "local",
-      preferTransport: formTransport.value,
-      ...mqttPatch,
-    });
-    showToast(t("nodeForm.updatedToast"), "success");
-  } else {
-    const created = addNode({
-      name: formName.value.trim() || ep,
-      group: formGroup.value.trim() || undefined,
-      endpoint: ep,
-      token: formToken.value,
-      tokenStorage: storage,
-      rememberToken: storage === "local",
-      preferTransport: formTransport.value,
-      ...mqttPatch,
-    });
-    selectNode(created.id);
-    showToast(t("nodeForm.addedToast", { name: created.name }), "success");
+  try {
+    if (props.editingNode) {
+      updateNode(props.editingNode.id, {
+        name: formName.value.trim() || ep,
+        group: formGroup.value.trim(),
+        endpoint: ep,
+        token: formToken.value,
+        tokenStorage: storage,
+        rememberToken: storage === "local",
+        preferTransport: formTransport.value,
+        ...mqttPatch,
+      });
+      showToast(t("nodeForm.updatedToast"), "success");
+    } else {
+      const created = addNode({
+        name: formName.value.trim() || ep,
+        group: formGroup.value.trim() || undefined,
+        endpoint: ep,
+        token: formToken.value,
+        tokenStorage: storage,
+        rememberToken: storage === "local",
+        preferTransport: formTransport.value,
+        ...mqttPatch,
+      });
+      selectNode(created.id);
+      showToast(t("nodeForm.addedToast", { name: created.name }), "success");
+    }
+  } catch (err) {
+    formError.value = (err as Error).message;
+    return;
   }
   close();
 }

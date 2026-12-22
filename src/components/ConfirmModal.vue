@@ -35,7 +35,7 @@ onBeforeUnmount(detachEscape);
         <span>{{ confirmState.title }}</span>
         <button class="btn btn-sm btn-icon" type="button" @click="resolveConfirm(false)">×</button>
       </div>
-      <div style="color: var(--text-secondary); line-height: 1.55">
+      <div style="color: var(--text-secondary); line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere">
         {{ confirmState.message }}
       </div>
       <div class="modal-actions">

@@ -52,7 +52,13 @@ export {
 export {
   addNode,
   exportNodesJson,
+  findDuplicateNode,
+  getNodeTargetKey,
+  type ImportDuplicateItem,
+  type ImportNodesPreview,
   importNodesJson,
+  type NodeTargetInput,
+  previewImportNodesJson,
   removeNode,
   selectNode,
   setCheckedNodes,
