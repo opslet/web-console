@@ -99,12 +99,12 @@ function populateForm(): void {
     formEndpoint.value =
       prefill?.endpoint?.trim() ||
       (transport === "mqtt" ? DEFAULT_MQTT_ENDPOINT : DEFAULT_HTTP_ENDPOINT);
-    formToken.value = "";
+    formToken.value = prefill?.token ?? "";
     formTokenStorage.value = "memory";
     formMqttNodeId.value = prefill?.mqttNodeId ?? "";
     formMqttPrefix.value = prefill?.mqttPrefix || "opslet";
-    formMqttUsername.value = "";
-    formMqttPassword.value = "";
+    formMqttUsername.value = prefill?.mqttUsername ?? "";
+    formMqttPassword.value = prefill?.mqttPassword ?? "";
   }
   formError.value = "";
   showToken.value = false;
@@ -141,7 +141,12 @@ watch(
     if (isOpen) {
       removeEscape = pushEscapeHandler(close);
       populateForm();
-      if (!props.editingNode && !props.cloneSource && props.prefill?.endpoint?.trim()) {
+      if (
+        !props.editingNode &&
+        !props.cloneSource &&
+        props.prefill?.endpoint?.trim() &&
+        !props.prefill?.token
+      ) {
         void nextTick(() => {
           tokenInputRef.value?.focus();
         });
@@ -176,15 +181,16 @@ watch(
   },
 );
 
-watch(formTransport, (next) => {
-  if (!props.open || props.editingNode || props.cloneSource) return;
+function handleTransportChange(ev: Event): void {
+  if (props.editingNode || props.cloneSource) return;
+  const next = (ev.target as HTMLSelectElement).value as TransportPreference;
   const cur = formEndpoint.value.trim();
   if (next === "mqtt" && (!cur || cur === DEFAULT_HTTP_ENDPOINT)) {
     formEndpoint.value = DEFAULT_MQTT_ENDPOINT;
   } else if (next !== "mqtt" && (!cur || cur === DEFAULT_MQTT_ENDPOINT)) {
     formEndpoint.value = DEFAULT_HTTP_ENDPOINT;
   }
-});
+}
 
 function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -444,7 +450,7 @@ function submitNodeForm(): void {
         </div>
         <div>
           <label class="field-label">{{ t("nodeForm.transport") }}</label>
-          <select v-model="formTransport" class="select">
+          <select v-model="formTransport" class="select" @change="handleTransportChange">
             <option value="auto">{{ t("nodeForm.transportAuto") }}</option>
             <option value="ws">{{ t("nodeForm.transportWs") }}</option>
             <option value="http">{{ t("nodeForm.transportHttp") }}</option>

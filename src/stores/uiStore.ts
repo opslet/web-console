@@ -11,8 +11,11 @@ export interface NodeFormPrefill {
   group?: string;
   preferTransport?: TransportPreference;
   endpoint?: string;
+  token?: string;
   mqttNodeId?: string;
   mqttPrefix?: string;
+  mqttUsername?: string;
+  mqttPassword?: string;
 }
 
 export interface NodeFormModalState {

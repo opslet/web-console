@@ -501,6 +501,11 @@ export const en = {
   "importErr.invalidMqttNodeId": "Item #{index}: missing or invalid mqttNodeId: {value}",
   "importErr.invalidMqttPrefix": "Item #{index}: invalid mqttPrefix: {value}",
   "importErr.mqttPassNeedsUser": "Item #{index}: mqttPassword requires mqttUsername",
+
+  // URL Hash Prefill
+  "urlPrefill.errMissingEndpoint": "Invalid #add link: missing endpoint parameter",
+  "urlPrefill.errInvalidTransport": "Invalid #add link: transport must be auto, ws, http, or mqtt",
+  "urlPrefill.errParamTooLong": "Invalid #add link: parameter exceeds maximum length",
 } as const;
 
 export type MessageKey = keyof typeof en;

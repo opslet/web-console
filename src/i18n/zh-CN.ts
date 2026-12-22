@@ -503,4 +503,9 @@ export const zhCN: Record<MessageKey, string> = {
   "importErr.invalidMqttNodeId": "第 {index} 项 mqttNodeId 缺失或非法：{value}",
   "importErr.invalidMqttPrefix": "第 {index} 项 mqttPrefix 非法：{value}",
   "importErr.mqttPassNeedsUser": "第 {index} 项配置了 mqttPassword 但缺少 mqttUsername",
+
+  // URL Hash Prefill
+  "urlPrefill.errMissingEndpoint": "无效的 #add 链接：缺少 endpoint 参数",
+  "urlPrefill.errInvalidTransport": "无效的 #add 链接：transport 仅支持 auto / ws / http / mqtt",
+  "urlPrefill.errParamTooLong": "无效的 #add 链接：参数长度超出上限",
 };

@@ -85,6 +85,7 @@ import {
   useNodeStore,
   type ExecHistoryRecord,
 } from "../src/stores/nodeStore.ts";
+import { parseAddNodeHash } from "../src/utils/urlPrefill.ts";
 
 let passed = 0;
 
@@ -1695,6 +1696,92 @@ async function main(): Promise<void> {
         removeNode(existing.id);
       }
     }
+  });
+
+  await test("URL hash #add? prefill parsing & validation", () => {
+    // Non-#add? hashes are ignored
+    for (const ignored of ["", "#", "#section", "#add", "#edit?endpoint=http://127.0.0.1:8380"]) {
+      assert.deepEqual(parseAddNodeHash(ignored), { status: "none" });
+    }
+
+    // Full MQTT params (URL-encoded values, raw token/pass whitespace preserved, unknown params ignored)
+    const fullMqtt = parseAddNodeHash(
+      "#add?transport=MQTT&endpoint=wss%3A%2F%2Fbroker.emqx.io%3A8084%2Fmqtt&node=demo-01&prefix=opslet%2Fteam&user=alice&pass=%20p%40ss%20&token=%20tok%2B1%20&name=%20Edge%2001%20&group=edge&extra=ignored",
+    );
+    assert.deepEqual(fullMqtt, {
+      status: "ok",
+      prefill: {
+        preferTransport: "mqtt",
+        endpoint: "wss://broker.emqx.io:8084/mqtt",
+        name: "Edge 01",
+        group: "edge",
+        token: " tok+1 ",
+        mqttNodeId: "demo-01",
+        mqttPrefix: "opslet/team",
+        mqttUsername: "alice",
+        mqttPassword: " p@ss ",
+      },
+    });
+
+    // Infer mqtt when transport is omitted and node is provided; name stays undefined when omitted
+    const inferredMqtt = parseAddNodeHash(
+      "#add?endpoint=wss://broker.emqx.io:8084/mqtt&node=router-01",
+    );
+    assert.deepEqual(inferredMqtt, {
+      status: "ok",
+      prefill: {
+        preferTransport: "mqtt",
+        endpoint: "wss://broker.emqx.io:8084/mqtt",
+        mqttNodeId: "router-01",
+      },
+    });
+
+    // Infer auto when both transport and node are omitted; ignore MQTT-only params for direct mode
+    const directAuto = parseAddNodeHash(
+      "#add?endpoint=https://192.168.1.10:8380&prefix=ignored&user=ignored&pass=ignored",
+    );
+    assert.deepEqual(directAuto, {
+      status: "ok",
+      prefill: {
+        preferTransport: "auto",
+        endpoint: "https://192.168.1.10:8380",
+      },
+    });
+
+    // Explicit non-mqtt ignores node/prefix/user/pass even if over MQTT length limits
+    const directWs = parseAddNodeHash(
+      `#add?transport=ws&endpoint=ws://10.0.0.2:8380&node=${"a".repeat(200)}&user=u&pass=p`,
+    );
+    assert.deepEqual(directWs, {
+      status: "ok",
+      prefill: {
+        preferTransport: "ws",
+        endpoint: "ws://10.0.0.2:8380",
+      },
+    });
+
+    // Error cases
+    assert.deepEqual(parseAddNodeHash("#add?"), { status: "error", code: "missing_endpoint" });
+    assert.deepEqual(parseAddNodeHash("#add?name=test&transport=mqtt"), {
+      status: "error",
+      code: "missing_endpoint",
+    });
+    assert.deepEqual(
+      parseAddNodeHash("#add?transport=ssh&endpoint=http://127.0.0.1:8380"),
+      { status: "error", code: "invalid_transport" },
+    );
+    assert.deepEqual(
+      parseAddNodeHash(`#add?endpoint=http://127.0.0.1:8380&name=${"n".repeat(257)}`),
+      { status: "error", code: "param_too_long" },
+    );
+    assert.deepEqual(
+      parseAddNodeHash(`#add?transport=mqtt&endpoint=wss://b:8084/mqtt&node=${"x".repeat(128)}`),
+      { status: "error", code: "param_too_long" },
+    );
+    assert.deepEqual(
+      parseAddNodeHash(`#add?endpoint=http://127.0.0.1:8380&token=${"t".repeat(4097)}`),
+      { status: "error", code: "param_too_long" },
+    );
   });
 
   console.log(`All ${passed} unit tests passed.`);

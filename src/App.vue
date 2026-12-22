@@ -23,9 +23,12 @@ import {
 import {
   closeNodeFormModal,
   closeNodeIoModal,
+  openAddNodeModal,
+  showToast,
   toggleSidebar,
   useUiStore,
 } from "./stores/uiStore.ts";
+import { clearUrlHash, parseAddNodeHash } from "./utils/urlPrefill.ts";
 
 type ActiveTab = "exec" | "files" | "overview";
 
@@ -55,10 +58,31 @@ function handleBeforeUnload(): void {
   disconnectAllNodes();
 }
 
+function handleUrlHashPrefill(): void {
+  if (typeof window === "undefined") return;
+  const result = parseAddNodeHash(window.location.hash);
+  if (result.status === "none") return;
+  clearUrlHash();
+  if (result.status === "error") {
+    const key =
+      result.code === "missing_endpoint"
+        ? "urlPrefill.errMissingEndpoint"
+        : result.code === "invalid_transport"
+          ? "urlPrefill.errInvalidTransport"
+          : "urlPrefill.errParamTooLong";
+    showToast(t(key), "error");
+    return;
+  }
+  closeNodeIoModal();
+  openAddNodeModal({ prefill: result.prefill });
+}
+
 onMounted(() => {
   if (typeof window !== "undefined") {
     window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("hashchange", handleUrlHashPrefill);
   }
+  handleUrlHashPrefill();
   try {
     const saved = localStorage.getItem("opslet.theme.v1");
     if (saved === "light" || saved === "dark") {
@@ -78,6 +102,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (typeof window !== "undefined") {
     window.removeEventListener("beforeunload", handleBeforeUnload);
+    window.removeEventListener("hashchange", handleUrlHashPrefill);
   }
 });
 
