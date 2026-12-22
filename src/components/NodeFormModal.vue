@@ -3,7 +3,12 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { buildHttpBase, type TransportPreference } from "../client/nodeConnection.ts";
+import {
+  buildHttpBase,
+  type MqttConnectionOptions,
+  NodeConnection,
+  type TransportPreference,
+} from "../client/nodeConnection.ts";
 import { useI18n } from "../i18n/index.ts";
 import {
   buildMqttWsUrl,
@@ -53,8 +58,26 @@ const formMqttPrefix = ref("opslet");
 const formMqttUsername = ref("");
 const formMqttPassword = ref("");
 const formError = ref("");
+const testingConn = ref(false);
+const testResult = ref<{ ok: boolean; message: string } | null>(null);
+let activeTestConn: NodeConnection | null = null;
+let testEpoch = 0;
+
+function cancelTestConnection(clearResult = false): void {
+  testEpoch += 1;
+  if (activeTestConn) {
+    const conn = activeTestConn;
+    activeTestConn = null;
+    conn.disconnect();
+  }
+  testingConn.value = false;
+  if (clearResult) {
+    testResult.value = null;
+  }
+}
 
 function populateForm(): void {
+  cancelTestConnection(true);
   const source = props.editingNode ?? props.cloneSource ?? null;
   if (source) {
     formName.value = props.editingNode ? source.name : `${source.name}${t("nodeForm.copySuffix")}`;
@@ -124,13 +147,34 @@ watch(
         });
       }
     } else {
+      cancelTestConnection(true);
       clearSecrets();
     }
   },
   { immediate: true },
 );
 
-onBeforeUnmount(detachEscape);
+onBeforeUnmount(() => {
+  detachEscape();
+  cancelTestConnection(true);
+});
+
+watch(
+  [
+    formTransport,
+    formEndpoint,
+    formToken,
+    formMqttNodeId,
+    formMqttPrefix,
+    formMqttUsername,
+    formMqttPassword,
+  ],
+  () => {
+    if (testingConn.value || testResult.value) {
+      cancelTestConnection(true);
+    }
+  },
+);
 
 watch(formTransport, (next) => {
   if (!props.open || props.editingNode || props.cloneSource) return;
@@ -181,11 +225,20 @@ const endpointWarnings = computed<string[]>(() => {
 });
 
 function close(): void {
+  cancelTestConnection(true);
   clearSecrets();
   emit("close");
 }
 
-function submitNodeForm(): void {
+interface ValidatedConnectionInput {
+  ep: string;
+  isMqtt: boolean;
+  preferTransport: TransportPreference;
+  token: string;
+  mqttOptions?: MqttConnectionOptions;
+}
+
+function validateConnectionFields(): ValidatedConnectionInput | null {
   formError.value = "";
   const ep = formEndpoint.value.trim();
   const isMqtt = formTransport.value === "mqtt";
@@ -193,7 +246,7 @@ function submitNodeForm(): void {
     formError.value = isMqtt
       ? t("nodeForm.errMqttEndpointRequired")
       : t("nodeForm.errEndpointRequired");
-    return;
+    return null;
   }
   if (isMqtt) {
     if (!isValidMqttEndpoint(ep)) {
@@ -203,29 +256,106 @@ function submitNodeForm(): void {
         formError.value = t("nodeForm.errMqttEndpointInvalidDetail", { msg: (err as Error).message });
       }
       if (!formError.value) formError.value = t("nodeForm.errMqttEndpointInvalid");
-      return;
+      return null;
     }
     if (!isValidNodeId(formMqttNodeId.value.trim())) {
       formError.value = t("nodeForm.errMqttNodeId");
-      return;
+      return null;
     }
     const prefix = formMqttPrefix.value.trim() || "opslet";
     if (!isValidMqttPrefix(prefix)) {
       formError.value = t("nodeForm.errMqttPrefix");
-      return;
+      return null;
     }
     if (formMqttPassword.value && !formMqttUsername.value.trim()) {
       formError.value = t("nodeForm.errMqttPassNeedsUser");
-      return;
+      return null;
     }
   } else {
     try {
       buildHttpBase(ep);
     } catch (err) {
       formError.value = t("nodeForm.errEndpointInvalid", { msg: (err as Error).message });
-      return;
+      return null;
     }
   }
+  if (!formToken.value) {
+    formError.value = t("nodeForm.errTokenRequired");
+    return null;
+  }
+  return {
+    ep,
+    isMqtt,
+    preferTransport: formTransport.value,
+    token: formToken.value,
+    mqttOptions: isMqtt
+      ? {
+          nodeId: formMqttNodeId.value.trim(),
+          prefix: formMqttPrefix.value.trim() || "opslet",
+          username: formMqttUsername.value.trim() || undefined,
+          password: formMqttPassword.value || undefined,
+        }
+      : undefined,
+  };
+}
+
+async function testConnection(): Promise<void> {
+  if (testingConn.value) {
+    cancelTestConnection(true);
+    return;
+  }
+  testResult.value = null;
+  const validated = validateConnectionFields();
+  if (!validated) return;
+
+  const epoch = ++testEpoch;
+  testingConn.value = true;
+  const conn = new NodeConnection(
+    validated.ep,
+    validated.token,
+    validated.preferTransport,
+    {},
+    10000,
+    validated.mqttOptions,
+  );
+  activeTestConn = conn;
+  const t0 = Date.now();
+  try {
+    const info = await conn.connect();
+    const transport = (conn.activeTransport ?? validated.preferTransport).toUpperCase();
+    const rtt = Math.max(0, Date.now() - t0);
+    if (epoch !== testEpoch || !props.open) return;
+    const osArch = [info.os, info.arch].filter(Boolean).join("/");
+    const meta = [info.hostname, osArch, info.version].filter(Boolean).join(" · ");
+    testResult.value = {
+      ok: true,
+      message: meta
+        ? t("nodeForm.testOkWithMeta", { transport, rtt, meta })
+        : t("nodeForm.testOk", { transport, rtt }),
+    };
+  } catch (err) {
+    if (epoch !== testEpoch || !props.open) return;
+    const msg = err instanceof Error && err.message ? err.message : String(err);
+    testResult.value = {
+      ok: false,
+      message: t("nodeForm.testFailed", { msg }),
+    };
+  } finally {
+    conn.disconnect();
+    if (activeTestConn === conn) {
+      activeTestConn = null;
+    }
+    if (epoch === testEpoch) {
+      testingConn.value = false;
+    }
+  }
+}
+
+function submitNodeForm(): void {
+  cancelTestConnection(true);
+  const validated = validateConnectionFields();
+  if (!validated) return;
+  const { ep, isMqtt } = validated;
   const dup = findDuplicateNode(
     {
       group: formGroup.value.trim() || undefined,
@@ -238,10 +368,6 @@ function submitNodeForm(): void {
   );
   if (dup) {
     formError.value = t("nodeForm.errDuplicateNode", { name: dup.name });
-    return;
-  }
-  if (!formToken.value) {
-    formError.value = t("nodeForm.errTokenRequired");
     return;
   }
   const mqttPatch = isMqtt
@@ -427,7 +553,22 @@ function submitNodeForm(): void {
         </div>
       </div>
 
+      <div
+        v-if="testResult"
+        :class="testResult.ok ? 'success-banner' : 'error-banner'"
+      >
+        {{ testResult.message }}
+      </div>
+
       <div class="modal-actions">
+        <button
+          class="btn"
+          style="margin-right: auto"
+          type="button"
+          @click="testConnection"
+        >
+          {{ testingConn ? t("nodeForm.cancelTest") : t("nodeForm.testConn") }}
+        </button>
         <button class="btn" type="button" @click="close">{{ t("common.cancel") }}</button>
         <button class="btn btn-primary" type="submit">{{ t("common.save") }}</button>
       </div>

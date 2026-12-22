@@ -155,6 +155,11 @@ export const zhCN: Record<MessageKey, string> = {
   "nodeForm.errTokenRequired": "请填写 Token",
   "nodeForm.updatedToast": "节点已更新",
   "nodeForm.addedToast": "已添加「{name}」",
+  "nodeForm.testConn": "测试连接",
+  "nodeForm.cancelTest": "取消测试",
+  "nodeForm.testOk": "连接成功（{transport}，{rtt} ms）",
+  "nodeForm.testOkWithMeta": "连接成功（{transport}，{rtt} ms）· {meta}",
+  "nodeForm.testFailed": "连接失败：{msg}",
 
   // Node IO Modal
   "nodeIo.title": "导入 / 导出配置",

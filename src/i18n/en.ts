@@ -153,6 +153,11 @@ export const en = {
   "nodeForm.errTokenRequired": "Token is required",
   "nodeForm.updatedToast": "Node updated",
   "nodeForm.addedToast": "Added \"{name}\"",
+  "nodeForm.testConn": "Test Connection",
+  "nodeForm.cancelTest": "Cancel Test",
+  "nodeForm.testOk": "Connected ({transport}, {rtt} ms)",
+  "nodeForm.testOkWithMeta": "Connected ({transport}, {rtt} ms) · {meta}",
+  "nodeForm.testFailed": "Connection failed: {msg}",
 
   // Node IO Modal
   "nodeIo.title": "Import / Export Nodes",
