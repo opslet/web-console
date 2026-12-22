@@ -11,87 +11,84 @@
 ## 核心特性
 
 - **单文件部署与本地可用**：线协议编解码、`HMAC-SHA256` / `HKDF` 鉴权与流式 SHA-256 均为纯 TypeScript 实现，不依赖 `window.crypto.subtle`，可直接通过 `file://` 本地打开或在内网明文 `http://` 下访问。
-- **多节点管理与配置导入导出**：支持节点分组、搜索筛选、RTT 延迟色标（`<80ms` / `<250ms` / `>=250ms`）、明暗主题切换，以及 `opslet-nodes.json` 导出与导入（支持 **合并** 与 **替换** 两种模式，上限 `500` 个节点，默认脱敏不包含 Token 与 MQTT 密码）。
+- **多节点管理与配置导入导出**：支持节点分组、搜索筛选、同分组重复节点校验、RTT 延迟色标（`<80ms` / `<250ms` / `>=250ms`）、明暗主题、中英文切换（默认英文，自动识别简体中文浏览器）、节点表单内置「测试连接」与随机 Token 生成，以及 `opslet-nodes.json` 导出与导入（支持 **合并** 与 **替换** 两种模式及冲突去重确认，上限 `500` 个节点，默认脱敏不包含 Token 与 MQTT 密码）。
 - **三大功能面板**：
-  - **命令终端**：支持可编辑 `CWD` 与自动跟踪 `cd` 目录、环境变量、单行（`Enter`，`100` 条历史）与多行脚本（`Ctrl+Enter` / `Cmd+Enter`）、交互输入 Stdin、强杀进程树，以及多节点并行批量执行；页面渲染最近 `512 KiB` 日志，后台保留完整缓存（单条上限 `16 MiB`、全局 `64 MiB`）供 `.log` 下载。
-  - **文件传输**：支持拖拽/选择上传（相对路径自动拼接 `cwd`，可选 `mode` 与覆盖开关）与指定路径流式下载；HTTP、WS 与 MQTT 通道均支持逐段 SHA-256 校验与断线断点续传（HTTP 上传走 `/v1/file/upload` 分段提交，HTTP 下载遇 `413` 时自动切换 `Range` 分片拉取）；支持 File System Access API 的浏览器可将大文件边接收边写入本地磁盘，不支持时自动降级为内存缓冲（单文件上限 `256 MiB`）。
+  - **命令终端**：支持可编辑 `CWD`（含自动跟踪 `cd` 与远程目录选择）、环境变量、ANSI 彩色输出、常用命令片段（Snippets）、单行（`Enter`，`100` 条历史）与多行脚本（`Ctrl+Enter` / `Cmd+Enter`）、交互输入 Stdin、强杀进程树，以及多节点并行批量执行；页面渲染最近 `512 KiB` 日志，后台保留完整缓存（单条上限 `16 MiB`、全局 `64 MiB`）供 `.log` 下载。
+  - **文件传输**：支持拖拽/选择上传（相对路径自动拼接 `cwd`，可选 `mode` 与覆盖开关）与指定路径流式下载（支持手动输入或通过远程路径选择器浏览，需受控端开启 `exec`）；HTTP、WS 与 MQTT 通道均支持逐段 SHA-256 校验与断线断点续传（HTTP 上传走 `/v1/file/upload` 分段提交，HTTP 下载遇 `413` 时自动切换 `Range` 分片拉取）；支持 File System Access API 的浏览器可将大文件边接收边写入本地磁盘，不支持时自动降级为内存缓冲（单文件上限 `256 MiB`）。
   - **节点概览**：展示节点元信息、传输通道、RTT、能力标签（`caps`）与运行限额（`limits`），支持测速与刷新节点信息。
-
-## 环境要求
-
-- Node.js `>= 20`（运行 `npm test` 需 Node.js `>= 22.18` / `>= 23.6` 原生 TypeScript 支持；`22.6–22.17` 需 `--experimental-strip-types`）
-- `npm`
-
-## 开发、测试与构建
-
-```bash
-npm install
-npm run dev         # 启动 Vite 开发服务器
-npm run typecheck   # vue-tsc --noEmit 类型检查
-npm test            # 运行内置 TypeScript 单元测试
-npm run build       # 构建单文件产物 -> dist/opslet-console.html
-```
 
 ## 快速上手
 
-1. 直接访问在线版 `https://opslet.github.io/web-console/`（适合连接 `https://`/`wss://` 或本机 `localhost` 受控端）；若用于内网明文 `http://`/`ws://` 环境，可从 GitHub Releases 下载 `opslet-console.html`，或本地运行 `npm run build` 生成 `dist/opslet-console.html` 后直接在浏览器中打开。
-2. 在左侧节点列表新增节点，填入受控端地址（如 `http://127.0.0.1:8380`，输入裸 `host:port` 会自动补全协议）与 Token；若连接 MQTT 受控端，将传输偏好选为 `mqtt`，填入 Broker 的 `ws://`/`wss://` 地址（如 `ws://127.0.0.1:9001/mqtt`）、目标节点 `node_id` 与可选前缀/用户名/密码。
+1. 直接访问在线版 `https://opslet.github.io/web-console/`（适合连接 `https://`/`wss://` 或本机 `localhost` 受控端）；若用于内网明文 `http://`/`ws://` 环境，可从 GitHub Releases 下载 `opslet-console.html`，或本地运行 `npm run build` 生成 `dist/opslet-console.html` 后直接在浏览器中打开。首次打开且尚未配置节点时，会自动展示内置的 MQTT 优先快速引导页，支持一键复制安装命令与一键预填表单。
+2. 通过引导页、左侧节点列表或 `#add` 预填链接新增节点：填入受控端地址（如 `http://127.0.0.1:8380`，输入裸 `host:port` 会自动补全协议）与 Token；若连接 MQTT 受控端，将传输偏好选为 `mqtt`，填入 Broker 的 `ws://`/`wss://` 地址（如 `ws://127.0.0.1:9001/mqtt`）、目标节点 `node_id` 与可选前缀/用户名/密码。保存前可先点击 **测试连接** 验证配置。
 3. 点击连接后，即可在 **命令终端**、**文件传输**、**节点概览** 三个面板中管理节点。
 
 ### 示例：通过在线版 + 公共 MQTT 快速体验
 
-如果希望在不自建服务端、不配置证书的前提下快速体验在线控制台，可配合 EMQX 公共测试 Broker 使用：
+如果希望在不自建服务端、不配置证书的前提下跨双端 NAT 快速体验在线控制台，可配合 EMQX 公共测试 Broker 使用（也可以直接打开 `https://opslet.github.io/web-console/`，使用空状态内置的快速引导卡片）：
 
-1. 通过一键安装脚本安装并启动 `opslet` 受控端（会自动生成随机 Token 并在末尾打印）：
+1. 通过一键安装脚本安装并启动 `opslet` 受控端。命令会自动生成随机 Token 并在末尾打印，同时输出一条带预填参数的 Web 控制台链接（链接中不含 Token）：
+
+   **Linux**
 
    ```sh
-   # Linux / OpenWrt（POSIX sh）
    PREFIX="opslet-demo-$(openssl rand -hex 4)"
    curl -fsSL https://github.com/opslet/opslet/releases/latest/download/install.sh \
      | sudo sh -s -- \
        --id demo-node \
        --mqtt mqtts://broker.emqx.io:8883 \
        --mqtt-prefix "$PREFIX" \
-     && echo "MQTT Prefix: $PREFIX"
+     && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
    ```
 
+   **OpenWrt**（需固件支持 HTTPS，即 `libustream` + `ca-bundle`；极简固件请使用 `--archive` 离线安装）
+
+   ```sh
+   PREFIX="opslet-demo-$(dd if=/dev/urandom bs=4 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"')"
+   uclient-fetch -qO- https://github.com/opslet/opslet/releases/latest/download/install.sh \
+     | sh -s -- \
+       --id demo-node \
+       --mqtt mqtts://broker.emqx.io:8883 \
+       --mqtt-prefix "$PREFIX" \
+     && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+   ```
+
+   **Windows**（管理员权限 PowerShell）
+
    ```powershell
-   # Windows（管理员权限 PowerShell）
    $env:OPSLET_NODE_ID = 'demo-node'
    $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
    $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
    irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
-   Write-Host "MQTT Prefix: $env:OPSLET_MQTT_PREFIX"
+   Write-Host "`nWeb 控制台预填链接："
+   Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
    ```
 
-2. 打开 `https://opslet.github.io/web-console/`，在左侧点击添加受控节点并填写：
-   - **首选传输协议**：`MQTT Broker（WebSocket MQTT 3.1.1）`
-   - **MQTT Broker WebSocket 地址**：`wss://broker.emqx.io:8084/mqtt`
-   - **目标节点 ID（`node_id`）**：`demo-node`
-   - **Topic 前缀**：填写第 1 步输出的 `MQTT Prefix`
-   - **预共享 Token**：填写第 1 步输出的随机 Token
+2. 在浏览器中打开第 1 步输出的预填链接，页面会自动弹出「添加节点」表单并预填好 MQTT Broker、`node_id`、Topic 前缀与节点名称。粘贴第 1 步输出的随机 **Token**，点击 **保存** 并连接。
+3. 连接成功后，即可使用 **命令终端**、**文件传输** 与 **节点概览** 面板。体验结束后可通过安装脚本的卸载清理或配置更新模式移除试玩节点，或切换至自建 Mosquitto / EMQX（各平台命令见 `opslet` 仓库 README）。
 
-   也可以直接在侧边栏导入以下最小配置 JSON（将 `mqttPrefix` 替换为第 1 步输出的值）：
+> **关于公共 MQTT Broker 的安全说明**
+>
+> - **链路与防伪造**：默认使用 `mqtts://`（8883）与 `wss://`（8084）加密传输，并强制启用全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
+> - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 运营方仍可见消息载荷。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
 
-   ```json
-   {
-     "version": 1,
-     "nodes": [
-       {
-         "name": "demo-node",
-         "endpoint": "wss://broker.emqx.io:8084/mqtt",
-         "preferTransport": "mqtt",
-         "mqttNodeId": "demo-node",
-         "mqttPrefix": "opslet-demo-xxxxxxxx",
-         "token": ""
-       }
-     ]
-   }
-   ```
+### URL Hash 节点预填（`#add`）
 
-3. 点击连接，即可使用 **命令终端**、**文件传输** 与 **节点概览** 面板。
+在线托管版与离线单文件 `opslet-console.html` 均支持通过 URL Hash 预填「添加节点」表单（便于安装脚本输出、内部平台跳转或书签直达）：
 
-> **公共测试环境提醒**：`broker.emqx.io` 为公开共享测试服务器，无 ACL 隔离，**切勿用于生产环境或传输敏感信息**；联调时务必使用唯一 `--mqtt-prefix` 与高强度 Token。
+```text
+https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=opslet-demo-1234abcd&name=demo-node
+```
+
+| 参数 | 必填 | 说明 |
+| :--- | :---: | :--- |
+| `endpoint` | 是 | 直连受控端 HTTP/WS 地址，或 MQTT Broker WebSocket 地址 |
+| `transport` | 否 | `auto`、`ws`、`http` 或 `mqtt`（省略时若提供 `node` 默认 `mqtt`，否则 `auto`） |
+| `name`、`group` | 否 | 节点显示名称与分组名称 |
+| `node`、`prefix`、`user`、`pass` | 否 | 仅 MQTT 模式生效：目标 `node_id`、Topic 前缀、Broker 用户名与密码 |
+| `token` | 否 | 受控端预共享 Token |
+
+页面解析完成后会立即通过 `history.replaceState` 清除 URL Hash，并打开表单等待用户确认（不会自动保存）。虽然支持解析 `token` 与 `pass`，但不建议在共享链接或浏览器历史记录中携带密钥。
 
 ## 连接与重连机制
 
@@ -106,7 +103,19 @@ npm run build       # 构建单文件产物 -> dist/opslet-console.html
 - **CORS 与跨源限制**：跨源访问受控端 HTTP 接口时，受控端需启用 `OPSLET_ENABLE_CORS=ON` 并通过 `--cors-origin` 放行浏览器来源（使用 GitHub Pages 在线版时放行 `https://opslet.github.io`，注意 Origin 不包含 `/web-console` 子路径）；直连 MQTT Broker 的 WebSocket 端口时同样需允许跨源。
 - **TLS 证书与混合内容**：由浏览器接管 HTTPS/WSS 证书校验，前端无法配置自定义 CA 或跳过校验（自签名证书需先在浏览器访问目标地址手动信任或导入系统根证书）；HTTPS 页面下无法访问明文 `http://` 或 `ws://` 地址，生产环境请统一使用 `https://` / `wss://`。
 - **在线托管版（GitHub Pages）**：`https://opslet.github.io/web-console/` 强制使用 HTTPS，无法连接非本机明文 `http://`/`ws://` 受控端（此类场景请使用离线单文件 `opslet-console.html`）。此外，`https://opslet.github.io` 域名下的各项目子站点共享同一 Origin 与 `localStorage`，在线版不建议对敏感 Token 勾选“记住 Token”。
-- **大文件下载与目录浏览**：支持 File System Access API 的浏览器（如 HTTPS 或 `localhost` 下的 Chrome / Edge）可将大文件边接收边写入本地磁盘，不受 `256 MiB` 内存上限限制；不支持该 API 的浏览器会降级为内存组装 `Blob`（单文件上限 `256 MiB`），超大文件传输建议使用 `opsctl` 或 SDK。暂不支持远程目录列表浏览，下载需手动输入远程路径。
+- **大文件下载与远程目录浏览**：支持 File System Access API 的浏览器（如 HTTPS 或 `localhost` 下的 Chrome / Edge）可将大文件边接收边写入本地磁盘，不受 `256 MiB` 内存上限限制；不支持该 API 的浏览器会降级为内存组装 `Blob`（单文件上限 `256 MiB`），超大文件传输建议使用 `opsctl` 或 SDK。`CWD` 与文件传输中的远程目录/文件浏览依赖受控端 `exec` 能力；当受控端禁用 `exec` 时，可手动输入远程路径。
+
+## 源码构建与开发
+
+需 Node.js `>= 20` 与 `npm`（运行 `npm test` 需 Node.js `>= 22.18` / `>= 23.6` 原生 TypeScript 支持；`22.6–22.17` 需 `--experimental-strip-types`）：
+
+```bash
+npm install
+npm run dev         # 启动 Vite 开发服务器
+npm run typecheck   # vue-tsc --noEmit 类型检查
+npm test            # 运行内置 TypeScript 单元测试
+npm run build       # 构建单文件产物 -> dist/opslet-console.html
+```
 
 ## 目录结构
 
@@ -115,11 +124,12 @@ npm run build       # 构建单文件产物 -> dist/opslet-console.html
 ├── src/
 │   ├── App.vue
 │   ├── client/      # NodeConnection、SignedHttpClient、MqttChannel、流式文件续传与 FileSink
-│   ├── components/  # 侧边栏与节点/导入导出弹窗、命令终端与批量执行面板、文件传输与节点概览
+│   ├── components/  # 侧边栏、空状态引导、节点/导入导出/路径选择弹窗、命令终端、片段栏、文件传输与节点概览
+│   ├── i18n/        # 零依赖中英文多语言词条与语言切换
 │   ├── proto/       # 纯 TS 线协议、安全层、MQTT-over-WS 协议栈与流式 SHA-256
-│   ├── stores/      # 多节点状态、连接、配置导入导出、命令执行与文件传输模块
+│   ├── stores/      # 多节点状态、连接、配置导入导出、命令片段、命令执行与文件传输模块
 │   ├── styles/
-│   └── utils/       # 字节/时间格式化与浏览器文件下载辅助
+│   └── utils/       # 格式化、ANSI 渲染、#add URL Hash 预填与浏览器文件下载辅助
 ├── tests/           # 内置 TypeScript 单元测试
 ├── index.html
 ├── vite.config.ts
