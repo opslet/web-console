@@ -10,7 +10,7 @@
 
 ## 核心特性
 
-- **单文件部署与本地可用**：线协议编解码、`HMAC-SHA256` / `HKDF` 鉴权与流式 SHA-256 均为纯 TypeScript 实现，不依赖 `window.crypto.subtle`，可直接通过 `file://` 本地打开或在内网明文 `http://` 下访问。
+- **单文件部署与本地可用**：线协议编解码、`HMAC-SHA256` / `HKDF` 鉴权、可选 RFC 8439 `ChaCha20-Poly1305` / `ChaCha20` 载荷加密与流式 SHA-256 均为纯 TypeScript 实现，不依赖 `window.crypto.subtle`，可直接通过 `file://` 本地打开或在内网明文 `http://` 下访问。
 - **多节点管理与配置导入导出**：支持节点分组、搜索筛选、同分组重复节点校验、RTT 延迟色标（`<80ms` / `<250ms` / `>=250ms`）、明暗主题、中英文切换（默认英文，自动识别简体中文浏览器）、节点表单内置「测试连接」与随机 Token 生成，以及 `opslet-nodes.json` 导出与导入（支持 **合并** 与 **替换** 两种模式及冲突去重确认，上限 `500` 个节点，默认脱敏不包含 Token 与 MQTT 密码）。
 - **三大功能面板**：
   - **命令终端**：支持可编辑 `CWD`（含自动跟踪 `cd` 与远程目录选择）、环境变量、ANSI 彩色输出、常用命令片段（Snippets）、单行（`Enter`，`100` 条历史）与多行脚本（`Ctrl+Enter` / `Cmd+Enter`）、交互输入 Stdin、强杀进程树，以及多节点并行批量执行；页面渲染最近 `512 KiB` 日志，后台保留完整缓存（单条上限 `16 MiB`、全局 `64 MiB`）供 `.log` 下载。
@@ -87,6 +87,7 @@ https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.e
 | `name`、`group` | 否 | 节点显示名称与分组名称 |
 | `node`、`prefix`、`user`、`pass` | 否 | 仅 MQTT 模式生效：目标 `node_id`、Topic 前缀、Broker 用户名与密码 |
 | `token` | 否 | 受控端预共享 Token |
+| `encrypt` | 否 | 可选载荷加密开关（`1`/`true` 或 `0`/`false`；省略或留空默认 `false`） |
 
 页面解析完成后会立即通过 `history.replaceState` 清除 URL Hash，并打开表单等待用户确认（不会自动保存）。虽然支持解析 `token` 与 `pass`，但不建议在共享链接或浏览器历史记录中携带密钥。
 
@@ -94,7 +95,7 @@ https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.e
 
 - **协议自适应（`auto`）**：优先尝试 WebSocket（建连超时 `min(timeoutMs, 8s)`、带内 2 步鉴权握手超时 `min(timeoutMs, 5s)`）；非鉴权错误自动回退到 HTTP `POST /v1/rpc`。也可显式锁定 `ws`、`http` 或 `mqtt`。
 - **心跳与重连**：已连接节点每 `25s` 发送一次 `sys.ping`（超时 `8s`）。WS 通道遇到非手动关闭或连续 `2` 次心跳失败时按指数退避（`1s..30s`）最多自动重连 `8` 次；遇到鉴权失败（`4401` / `UNAUTHORIZED`）立即停止重连并标记 `error`；HTTP 通道连续 `2` 次心跳失败直接标记 `error`（不自动重连）。
-- **MQTT 连接与自愈**：内置 MQTT 3.1.1 over WebSocket 协议栈，自动生成独立 `ctrl_id` 并执行 2 步鉴权握手；运行期收到验签通过的 `AUTH_RESET` 时自动中止挂起流并重握手。编辑已连接节点的地址、Token 或传输偏好会自动断开旧连接。
+- **MQTT 连接与自愈**：内置 MQTT 3.1.1 over WebSocket 协议栈，自动生成独立 `ctrl_id` 并执行 2 步鉴权握手；运行期收到验签通过的 `AUTH_RESET` 时自动中止挂起流并重握手。编辑已连接节点的地址、Token、传输偏好或加密开关会自动断开旧连接。
 
 ## 使用注意事项
 
@@ -126,7 +127,7 @@ npm run build       # 构建单文件产物 -> dist/opslet-console.html
 │   ├── client/      # NodeConnection、SignedHttpClient、MqttChannel、流式文件续传与 FileSink
 │   ├── components/  # 侧边栏、空状态引导、节点/导入导出/路径选择弹窗、命令终端、片段栏、文件传输与节点概览
 │   ├── i18n/        # 零依赖中英文多语言词条与语言切换
-│   ├── proto/       # 纯 TS 线协议、安全层、MQTT-over-WS 协议栈与流式 SHA-256
+│   ├── proto/       # 纯 TS 线协议、安全层、ChaCha20-Poly1305、MQTT-over-WS 协议栈与流式 SHA-256
 │   ├── stores/      # 多节点状态、连接、配置导入导出、命令片段、命令执行与文件传输模块
 │   ├── styles/
 │   └── utils/       # 格式化、ANSI 渲染、#add URL Hash 预填与浏览器文件下载辅助

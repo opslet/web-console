@@ -15,7 +15,15 @@ import {
   utf8Decode,
   utf8Encode,
 } from "../proto/protocol.ts";
-import { HANDSHAKE_TIMEOUT_MS, peekRecord, RecType, SecSession } from "../proto/sec.ts";
+import {
+  HANDSHAKE_TIMEOUT_MS,
+  peekRecord,
+  RecType,
+  SEC_MAGIC_0,
+  SEC_MAGIC_1,
+  SEC_OVERHEAD,
+  SecSession,
+} from "../proto/sec.ts";
 import { RemoteExecHandle } from "./execHandle.ts";
 import { SignedHttpClient } from "./httpClient.ts";
 import { MqttChannel } from "./mqttChannel.ts";
@@ -96,6 +104,7 @@ export class NodeConnection {
   readonly token: string;
   readonly preferTransport: TransportPreference;
   readonly timeoutMs: number;
+  readonly encrypt: boolean;
   private readonly callbacks: NodeConnectionCallbacks;
   private readonly mqttOptions?: MqttConnectionOptions;
 
@@ -128,6 +137,7 @@ export class NodeConnection {
     callbacks: NodeConnectionCallbacks = {},
     timeoutMs = 15000,
     mqttOptions?: MqttConnectionOptions,
+    encrypt = false,
   ) {
     if (!token) {
       throw new OpsletError(ErrorCode.BAD_REQUEST, "authentication token is required");
@@ -138,11 +148,13 @@ export class NodeConnection {
     this.callbacks = callbacks;
     this.timeoutMs = timeoutMs;
     this.mqttOptions = mqttOptions;
-    this.httpClient = new SignedHttpClient(token, timeoutMs, () => this.httpBase);
+    this.encrypt = Boolean(encrypt);
+    this.httpClient = new SignedHttpClient(token, timeoutMs, () => this.httpBase, this.encrypt);
     this.mqtt = new MqttChannel({
       endpoint: this.endpoint,
       token: this.token,
       timeoutMs: this.timeoutMs,
+      encrypt: this.encrypt,
       mqttOptions: this.mqttOptions,
       getConnectEpoch: () => this.connectEpoch,
       isConnectStale: (epoch) => this.isConnectStale(epoch),
@@ -542,7 +554,7 @@ export class NodeConnection {
           failHandshake(new OpsletError(ErrorCode.INTERNAL_ERROR, "connection cancelled"));
           return;
         }
-        const sec = new SecSession();
+        const sec = new SecSession({ encrypt: this.encrypt });
         let initPkt: Uint8Array;
         try {
           initPkt = sec.buildInit(this.token, "ws-dir:c2a", "");
@@ -614,16 +626,39 @@ export class NodeConnection {
     let rxChain: Promise<void> = Promise.resolve();
     let pendingBlobs = 0;
 
+    const closeAuthFailure = (reason: string) => {
+      if (this.ws !== sock) return;
+      this.ws = undefined;
+      this.wsSec?.reset();
+      this.wsSec = undefined;
+      this.stopHeartbeat();
+      try {
+        sock.close(4401, reason);
+      } catch {
+        // ignore
+      }
+      this.failAllPending(reason, ErrorCode.UNAUTHORIZED);
+      if (!this.manualClose) {
+        this._activeTransport = undefined;
+        this.setStatus("error", reason);
+      }
+    };
+
     const handleAuthedBytes = (bytes: Uint8Array) => {
       if (this.ws !== sock || !this.wsSec) return;
+      if (
+        bytes.byteLength >= SEC_OVERHEAD &&
+        bytes[0] === SEC_MAGIC_0 &&
+        bytes[1] === SEC_MAGIC_1 &&
+        bytes[2] !== this.wsSec.expectedVerAlg
+      ) {
+        closeAuthFailure("encryption mode mismatch");
+        return;
+      }
       const rec = peekRecord(bytes);
       if (rec && rec.flags === RecType.AUTH_RESP && this.wsSec.isHandshakeInFlight) {
         if (!this.wsSec.handleResp(this.token, "ws-dir:a2c", "ws-dir", bytes)) {
-          try {
-            sock.close(4401, "rekey failed");
-          } catch {
-            // ignore
-          }
+          closeAuthFailure("rekey failed");
           return;
         }
         this.heartbeatFailures = 0;
@@ -670,11 +705,7 @@ export class NodeConnection {
       if (data instanceof ArrayBuffer) {
         handleAuthedBytes(new Uint8Array(data));
       } else {
-        try {
-          sock.close(4401, "binary required");
-        } catch {
-          // ignore
-        }
+        closeAuthFailure("binary required");
       }
     };
 
@@ -704,6 +735,7 @@ export class NodeConnection {
     sock.onclose = (ev: CloseEvent) => {
       if (this.ws !== sock) return;
       this.ws = undefined;
+      this.wsSec?.reset();
       this.wsSec = undefined;
       this.stopHeartbeat();
       const reason = this.manualClose
@@ -731,6 +763,7 @@ export class NodeConnection {
   }
 
   private cleanupSocketOnly(): void {
+    this.wsSec?.reset();
     this.wsSec = undefined;
     this.mqtt.cleanup();
     if (this.cancelConnectingWs) {

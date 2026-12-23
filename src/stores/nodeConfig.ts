@@ -112,6 +112,7 @@ export function addNode(input: Omit<ManagedNode, "id">): ManagedNode {
     rememberToken: tokenStorage === "local",
     tokenStorage,
     preferTransport: pref,
+    encrypt: Boolean(input.encrypt),
     mqttNodeId: input.mqttNodeId?.trim() || undefined,
     mqttPrefix: input.mqttPrefix?.trim() || undefined,
     mqttUsername,
@@ -160,6 +161,7 @@ export function updateNode(id: string, patch: Partial<Omit<ManagedNode, "id">>):
     (patch.endpoint !== undefined && patch.endpoint.trim() !== target.endpoint) ||
     (patch.token !== undefined && patch.token !== target.token) ||
     (patch.preferTransport !== undefined && patch.preferTransport !== target.preferTransport) ||
+    (patch.encrypt !== undefined && Boolean(patch.encrypt) !== Boolean(target.encrypt)) ||
     (patch.mqttNodeId !== undefined &&
       (patch.mqttNodeId?.trim() ?? "") !== (target.mqttNodeId ?? "")) ||
     (patch.mqttPrefix !== undefined &&
@@ -180,6 +182,7 @@ export function updateNode(id: string, patch: Partial<Omit<ManagedNode, "id">>):
     target.tokenStorage = patch.rememberToken ? "local" : "memory";
   }
   if (patch.preferTransport !== undefined) target.preferTransport = patch.preferTransport;
+  if (patch.encrypt !== undefined) target.encrypt = Boolean(patch.encrypt);
   if ("mqttNodeId" in patch) target.mqttNodeId = patch.mqttNodeId?.trim() || undefined;
   if ("mqttPrefix" in patch) target.mqttPrefix = patch.mqttPrefix?.trim() || undefined;
   if ("mqttUsername" in patch) target.mqttUsername = patch.mqttUsername?.trim() || undefined;
@@ -243,6 +246,7 @@ export function exportNodesJson(includeTokens: boolean, includeSnippets = false)
       endpoint: n.endpoint,
       token: includeTokens ? n.token : "",
       preferTransport: n.preferTransport,
+      encrypt: Boolean(n.encrypt),
       mqttNodeId: n.mqttNodeId,
       mqttPrefix: n.mqttPrefix,
       mqttUsername: n.mqttUsername,
@@ -255,14 +259,20 @@ export function exportNodesJson(includeTokens: boolean, includeSnippets = false)
   return JSON.stringify(payload, null, 2);
 }
 
+interface ParsedImportItem {
+  node: ManagedNode;
+  encryptProvided: boolean;
+}
+
 interface ParsedImportPayload {
-  incoming: ManagedNode[];
+  incoming: ParsedImportItem[];
   snippets?: unknown[];
 }
 
 interface PlannedImportOp {
   kind: "add" | "update";
   item: ManagedNode;
+  encryptProvided: boolean;
   existingId?: string;
 }
 
@@ -288,7 +298,7 @@ function parseImportPayload(jsonText: string): ParsedImportPayload {
   }
 
   const seenImportIds = new Set<string>();
-  const incoming: ManagedNode[] = rawList.map((item, idx) => {
+  const incoming: ParsedImportItem[] = rawList.map((item, idx) => {
     const index = idx + 1;
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error(t("importErr.invalidItem", { index }));
@@ -392,19 +402,29 @@ function parseImportPayload(jsonText: string): ParsedImportPayload {
     if (pref === "mqtt" && mqttPassword && !mqttUsername) {
       throw new Error(t("importErr.mqttPassNeedsUser", { index }));
     }
+    if (o.encrypt !== undefined && o.encrypt !== null && typeof o.encrypt !== "boolean") {
+      throw new Error(t("importErr.fieldMustBeBoolean", { index, field: "encrypt" }));
+    }
+    const encryptProvided = typeof o.encrypt === "boolean";
+    const encrypt = o.encrypt === true;
+
     return {
-      id,
-      name,
-      group,
-      endpoint,
-      token,
-      rememberToken: false,
-      tokenStorage: "memory",
-      preferTransport: pref,
-      mqttNodeId: mqttNodeId || undefined,
-      mqttPrefix: pref === "mqtt" || mqttPrefix !== "opslet" ? mqttPrefix : undefined,
-      mqttUsername: mqttUsername || undefined,
-      mqttPassword,
+      encryptProvided,
+      node: {
+        id,
+        name,
+        group,
+        endpoint,
+        token,
+        rememberToken: false,
+        tokenStorage: "memory",
+        preferTransport: pref,
+        encrypt,
+        mqttNodeId: mqttNodeId || undefined,
+        mqttPrefix: pref === "mqtt" || mqttPrefix !== "opslet" ? mqttPrefix : undefined,
+        mqttUsername: mqttUsername || undefined,
+        mqttPassword,
+      },
     };
   });
 
@@ -455,7 +475,7 @@ function planImportNodes(jsonText: string, mode: "merge" | "replace"): PlannedIm
   const duplicates: ImportDuplicateItem[] = [];
 
   for (let i = 0; i < incoming.length; i += 1) {
-    const item = incoming[i];
+    const { node: item, encryptProvided } = incoming[i];
     const index = i + 1;
     const key = getNodeTargetKey(item);
     const byId = mode === "merge" ? existingById.get(item.id) : undefined;
@@ -481,7 +501,7 @@ function planImportNodes(jsonText: string, mode: "merge" | "replace"): PlannedIm
       } else {
         existingKeyById.delete(byId.id);
       }
-      ops.push({ kind: "update", item, existingId: byId.id });
+      ops.push({ kind: "update", item, encryptProvided, existingId: byId.id });
     } else {
       const conflict = key ? occupied.get(key)?.[0] : undefined;
       if (conflict) {
@@ -496,7 +516,7 @@ function planImportNodes(jsonText: string, mode: "merge" | "replace"): PlannedIm
       if (key) {
         addOwner(key, { id: item.id, name: item.name, source: "import" });
       }
-      ops.push({ kind: "add", item });
+      ops.push({ kind: "add", item, encryptProvided });
     }
   }
 
@@ -556,6 +576,7 @@ export function importNodesJson(
             ? { rememberToken: false, tokenStorage: "memory" }
             : {}),
           preferTransport: item.preferTransport,
+          encrypt: op.encryptProvided ? Boolean(item.encrypt) : Boolean(existing.encrypt),
           mqttNodeId: item.mqttNodeId,
           mqttPrefix: item.mqttPrefix,
           mqttUsername: item.mqttUsername,

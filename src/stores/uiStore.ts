@@ -10,6 +10,7 @@ export interface NodeFormPrefill {
   name?: string;
   group?: string;
   preferTransport?: TransportPreference;
+  encrypt?: boolean;
   endpoint?: string;
   token?: string;
   mqttNodeId?: string;

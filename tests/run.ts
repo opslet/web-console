@@ -41,13 +41,26 @@ import {
   sha256Hex,
 } from "../src/proto/sha256.ts";
 import {
+  aeadOpen,
+  aeadSeal,
+  ChaCha20Stream,
+  chacha20Xor,
+  deriveHttpReqKey,
+  deriveHttpRespKey,
   deriveSessionKeys,
   EMPTY_SHA256_HEX,
   hmacSha256,
+  openMqttStatus,
   peekRecord,
   RecType,
   ReplayWindow,
+  sealMqttStatus,
   sealRecord,
+  sealRecordAead,
+  SEC_OVERHEAD,
+  SEC_STATUS_MAX_SIZE,
+  SEC_VER_ALG,
+  SEC_VER_ALG_AEAD,
   signHttpReq,
   signHttpResp,
   verifyRecordMac,
@@ -1782,6 +1795,265 @@ async function main(): Promise<void> {
       parseAddNodeHash(`#add?endpoint=http://127.0.0.1:8380&token=${"t".repeat(4097)}`),
       { status: "error", code: "param_too_long" },
     );
+
+    // Optional encrypt prefill parameter
+    assert.deepEqual(parseAddNodeHash("#add?endpoint=http://127.0.0.1:8380&encrypt=1"), {
+      status: "ok",
+      prefill: { preferTransport: "auto", endpoint: "http://127.0.0.1:8380", encrypt: true },
+    });
+    assert.deepEqual(parseAddNodeHash("#add?endpoint=http://127.0.0.1:8380&encrypt=TRUE"), {
+      status: "ok",
+      prefill: { preferTransport: "auto", endpoint: "http://127.0.0.1:8380", encrypt: true },
+    });
+    assert.deepEqual(parseAddNodeHash("#add?endpoint=http://127.0.0.1:8380&encrypt=0"), {
+      status: "ok",
+      prefill: { preferTransport: "auto", endpoint: "http://127.0.0.1:8380", encrypt: false },
+    });
+    assert.deepEqual(parseAddNodeHash("#add?endpoint=http://127.0.0.1:8380&encrypt=false"), {
+      status: "ok",
+      prefill: { preferTransport: "auto", endpoint: "http://127.0.0.1:8380", encrypt: false },
+    });
+    // Empty encrypt param behaves as omitted
+    assert.deepEqual(parseAddNodeHash("#add?endpoint=http://127.0.0.1:8380&encrypt="), {
+      status: "ok",
+      prefill: { preferTransport: "auto", endpoint: "http://127.0.0.1:8380" },
+    });
+    // Invalid encrypt values & pre-trim > 16 length rejection
+    assert.deepEqual(parseAddNodeHash("#add?endpoint=http://127.0.0.1:8380&encrypt=yes"), {
+      status: "error",
+      code: "invalid_encrypt",
+    });
+    assert.deepEqual(
+      parseAddNodeHash(`#add?endpoint=http://127.0.0.1:8380&encrypt=${"%20".repeat(16)}1`),
+      { status: "error", code: "invalid_encrypt" },
+    );
+  });
+
+  await test("pure-TS RFC 8439 ChaCha20, Poly1305 AEAD, overflow guard & node:crypto parity", () => {
+    const hex = (s: string) => new Uint8Array(Buffer.from(s, "hex"));
+    const pt = utf8Encode(
+      "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.",
+    );
+
+    // RFC 8439 Section 2.4.2 ChaCha20 vector
+    const ccKey = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    const ccNonce = hex("000000000000004a00000000");
+    const expCc = hex(
+      "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b" +
+        "f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8" +
+        "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736" +
+        "5af90bbf74a35be6b40b8eedf2785e42874d",
+    );
+    assert.equal(bytesToHex(chacha20Xor(ccKey, ccNonce, pt, 1)), bytesToHex(expCc));
+
+    // Streaming odd chunks must match bit-for-bit
+    const st = new ChaCha20Stream(ccKey, ccNonce, 1);
+    const out = new Uint8Array(pt.byteLength);
+    let off = 0;
+    for (const step of [1, 7, 63, 1, 42]) {
+      out.set(st.process(pt.subarray(off, off + step)), off);
+      off += step;
+    }
+    st.wipe();
+    assert.equal(bytesToHex(out), bytesToHex(expCc));
+
+    // chacha20Xor validates key/nonce even on empty input
+    assert.throws(() => chacha20Xor(new Uint8Array(31), ccNonce, new Uint8Array(0)));
+    assert.throws(() => chacha20Xor(ccKey, new Uint8Array(11), new Uint8Array(0)));
+    assert.equal(chacha20Xor(ccKey, ccNonce, new Uint8Array(0)).byteLength, 0);
+
+    // 32-bit block counter overflow fail-closed guard
+    const ov = new ChaCha20Stream(ccKey, ccNonce, 0xffffffff);
+    assert.equal(ov.process(new Uint8Array(64)).byteLength, 64);
+    assert.throws(() => ov.process(new Uint8Array(1)), /overflow/);
+    ov.wipe();
+
+    // RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD vector
+    const aKey = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+    const aNonce = hex("070000004041424344454647");
+    const aAad = hex("50515253c0c1c2c3c4c5c6c7");
+    const expAeadCt = hex(
+      "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6" +
+        "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36" +
+        "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc" +
+        "3ff4def08e4b7a9de576d26586cec64b6116",
+    );
+    const expAeadTag = hex("1ae10b594f09e26a7e902ecbd0600691");
+    const sealed = aeadSeal(aKey, aNonce, aAad, pt);
+    assert.equal(bytesToHex(sealed.ciphertext), bytesToHex(expAeadCt));
+    assert.equal(bytesToHex(sealed.tag), bytesToHex(expAeadTag));
+    const opened = aeadOpen(aKey, aNonce, aAad, sealed.ciphertext, sealed.tag);
+    assert.ok(opened !== null);
+    assert.equal(bytesToHex(opened), bytesToHex(pt));
+
+    // Tampered ct / tag / aad rejected
+    const badCt = sealed.ciphertext.slice();
+    badCt[0] ^= 0x01;
+    assert.equal(aeadOpen(aKey, aNonce, aAad, badCt, sealed.tag), null);
+    const badTag = sealed.tag.slice();
+    badTag[15] ^= 0x80;
+    assert.equal(aeadOpen(aKey, aNonce, aAad, sealed.ciphertext, badTag), null);
+    const badAad = aAad.slice();
+    badAad[0] ^= 0x01;
+    assert.equal(aeadOpen(aKey, aNonce, badAad, sealed.ciphertext, sealed.tag), null);
+
+    // Random parity against Node OpenSSL chacha20-poly1305 across varied sizes
+    for (const sz of [0, 1, 15, 16, 17, 63, 64, 65, 255, 1024]) {
+      const k = crypto.randomBytes(32);
+      const n = crypto.randomBytes(12);
+      const aad = crypto.randomBytes(sz % 23);
+      const msg = crypto.randomBytes(sz);
+      const cipher = crypto.createCipheriv("chacha20-poly1305", k, n, { authTagLength: 16 });
+      cipher.setAAD(aad);
+      const nodeCt = Buffer.concat([cipher.update(msg), cipher.final()]);
+      const nodeTag = cipher.getAuthTag();
+      const tsRes = aeadSeal(k, n, aad, msg);
+      assert.equal(bytesToHex(tsRes.ciphertext), nodeCt.toString("hex"));
+      assert.equal(bytesToHex(tsRes.tag), nodeTag.toString("hex"));
+      const dec = aeadOpen(k, n, aad, tsRes.ciphertext, tsRes.tag);
+      assert.ok(dec !== null && bytesToHex(dec) === bytesToHex(msg));
+    }
+  });
+
+  await test("sec.ts optional payload encryption, AEAD session, HTTP ENC & MQTT encrypted status", () => {
+    const sk = "test-sk-028-web";
+    const reqNonce = "0123456789abcdef0123456789abcdef";
+    const respNonce = "fedcba9876543210fedcba9876543210";
+
+    // HTTP ENC HKDF key derivation parity with node:crypto
+    const rk = deriveHttpReqKey(sk, reqNonce, "");
+    const nodeRkOkm = Buffer.from(
+      crypto.hkdfSync("sha256", Buffer.from(sk), Buffer.from(reqNonce, "hex"), Buffer.from("opslet-http-enc-req-v1|"), 44),
+    );
+    assert.equal(bytesToHex(rk.key), nodeRkOkm.subarray(0, 32).toString("hex"));
+    assert.equal(bytesToHex(rk.nonce), nodeRkOkm.subarray(32, 44).toString("hex"));
+
+    const rp = deriveHttpRespKey(sk, reqNonce, respNonce, "node-1");
+    const nodeRpOkm = Buffer.from(
+      crypto.hkdfSync(
+        "sha256",
+        Buffer.from(sk),
+        Buffer.concat([Buffer.from(reqNonce, "hex"), Buffer.from(respNonce, "hex")]),
+        Buffer.from("opslet-http-enc-resp-v1|node-1"),
+        44,
+      ),
+    );
+    assert.equal(bytesToHex(rp.key), nodeRpOkm.subarray(0, 32).toString("hex"));
+    assert.equal(bytesToHex(rp.nonce), nodeRpOkm.subarray(32, 44).toString("hex"));
+
+    // HTTP ENC signatures differ from plaintext signatures
+    const plainReqSig = signHttpReq(sk, "POST", "/v1/rpc", "", "", 1700000000000, reqNonce, EMPTY_SHA256_HEX, false);
+    const encReqSig = signHttpReq(sk, "POST", "/v1/rpc", "", "", 1700000000000, reqNonce, EMPTY_SHA256_HEX, true);
+    assert.ok(plainReqSig !== encReqSig);
+    const plainRespSig = signHttpResp(sk, 200, "POST", "/v1/rpc", "", "", reqNonce, 1700000000100, respNonce, EMPTY_SHA256_HEX, false);
+    const encRespSig = signHttpResp(sk, 200, "POST", "/v1/rpc", "", "", reqNonce, 1700000000100, respNonce, EMPTY_SHA256_HEX, true);
+    assert.ok(plainRespSig !== encRespSig);
+
+    // AEAD SecSession handshake (0x12), DATA_CTRL/DATA_FRAME/0B round-trip, replay & verMismatch
+    const sess = new SecSession({ encrypt: true });
+    assert.equal(sess.expectedVerAlg, SEC_VER_ALG_AEAD);
+    const initPkt = sess.buildInit(sk, "ws-dir:c2a", "");
+    const initRec = peekRecord(initPkt);
+    assert.ok(initRec !== null && initRec.verAlg === SEC_VER_ALG_AEAD);
+    const nInit = initRec.payload.subarray(0, 16);
+    const nResp = new Uint8Array(16).fill(0x5a);
+    const keys = deriveSessionKeys(sk, nInit, nResp, "ws-dir", true);
+    const respPayload = new Uint8Array(32);
+    respPayload.set(nInit, 0);
+    respPayload.set(nResp, 16);
+    const skBytes = utf8Encode(sk);
+    const plainRespPkt = sealRecord(RecType.AUTH_RESP, keys.sid, 0n, skBytes, "ws-dir:a2c", respPayload, SEC_VER_ALG);
+    assert.equal(sess.handleResp(sk, "ws-dir:a2c", "ws-dir", plainRespPkt), false);
+    const encRespPkt = sealRecord(RecType.AUTH_RESP, keys.sid, 0n, skBytes, "ws-dir:a2c", respPayload, SEC_VER_ALG_AEAD);
+    assert.equal(sess.handleResp(sk, "ws-dir:a2c", "ws-dir", encRespPkt), true);
+
+    const a2cPkt = sealRecordAead(RecType.DATA_CTRL, keys.sid, 1n, keys.kA2c, "ws-dir:a2c", utf8Encode('{"ok":true}'));
+    const u1 = sess.unwrapData("ws-dir:a2c", a2cPkt);
+    assert.equal(u1.ok, true);
+    assert.equal(Buffer.from(u1.payload).toString("utf8"), '{"ok":true}');
+    // Replay rejected
+    assert.equal(sess.unwrapData("ws-dir:a2c", a2cPkt).ok, false);
+    // 0-byte AEAD DATA_FRAME
+    const emptyFramePkt = sealRecordAead(RecType.DATA_FRAME, keys.sid, 2n, keys.kA2c, "ws-dir:a2c", new Uint8Array(0));
+    const u2 = sess.unwrapData("ws-dir:a2c", emptyFramePkt);
+    assert.equal(u2.ok, true);
+    assert.equal(u2.flags, RecType.DATA_FRAME);
+    assert.equal(u2.payload.byteLength, 0);
+    // Mismatched ver_alg (0x11 and unknown 0x13) report verMismatch
+    const badVer11 = emptyFramePkt.slice();
+    badVer11[2] = SEC_VER_ALG;
+    assert.equal(sess.unwrapData("ws-dir:a2c", badVer11).verMismatch, true);
+    const badVer13 = emptyFramePkt.slice();
+    badVer13[2] = 0x13;
+    assert.equal(sess.unwrapData("ws-dir:a2c", badVer13).verMismatch, true);
+    // reset() preserves encrypt=true
+    sess.reset();
+    assert.equal(sess.encrypt, true);
+    assert.equal(sess.expectedVerAlg, SEC_VER_ALG_AEAD);
+
+    // MQTT encrypted status / LWT (flags=0x06)
+    const topic = "opslet/n1/status";
+    const statusJson = '{"node_id":"n1","online":true}';
+    const statusPkt = sealMqttStatus(sk, topic, statusJson);
+    assert.equal(statusPkt[2], SEC_VER_ALG_AEAD);
+    assert.equal(statusPkt[3], RecType.STATUS);
+    const statusPlain = openMqttStatus(sk, topic, statusPkt);
+    assert.ok(statusPlain !== null && Buffer.from(statusPlain).toString("utf8") === statusJson);
+    assert.equal(openMqttStatus(sk, "opslet/n2/status", statusPkt), null);
+    assert.equal(openMqttStatus(sk, "", statusPkt), null);
+    const badStatus = statusPkt.slice();
+    badStatus[badStatus.length - 1] ^= 0x01;
+    assert.equal(openMqttStatus(sk, topic, badStatus), null);
+    assert.equal(openMqttStatus(sk, topic, statusPkt.subarray(0, SEC_OVERHEAD)), null);
+    assert.throws(() => sealMqttStatus(sk, "", statusJson));
+    assert.throws(() => sealMqttStatus(sk, topic, new Uint8Array(SEC_STATUS_MAX_SIZE - SEC_OVERHEAD + 1)));
+  });
+
+  await test("nodeConfig encrypt export/import validation and legacy merge preservation", () => {
+    const { nodes } = useNodeStore();
+    for (const existing of [...nodes.value]) {
+      removeNode(existing.id);
+    }
+    try {
+      const n1 = addNode({
+        name: "Enc-Node",
+        endpoint: "http://127.0.0.1:8381",
+        token: "tok-enc",
+        preferTransport: "auto",
+        encrypt: true,
+      });
+      const exported = JSON.parse(exportNodesJson(false));
+      assert.equal(exported.nodes[0].encrypt, true);
+
+      // Non-boolean encrypt in import JSON must throw
+      assert.throws(
+        () => importNodesJson('[{"endpoint":"http://127.0.0.1:8382","encrypt":"true"}]', "merge"),
+        /encrypt/,
+      );
+
+      // Legacy JSON lacking encrypt field in merge mode preserves existing encrypt=true
+      const legacyMerge = JSON.stringify({
+        version: 1,
+        nodes: [{ id: n1.id, name: "Enc-Node-Renamed", endpoint: "http://127.0.0.1:8381" }],
+      });
+      const r1 = importNodesJson(legacyMerge, "merge");
+      assert.equal(r1.updated, 1);
+      assert.equal(nodes.value.find((n) => n.id === n1.id)?.encrypt, true);
+      assert.equal(nodes.value.find((n) => n.id === n1.id)?.name, "Enc-Node-Renamed");
+
+      // Explicit encrypt: false in merge mode updates it to false
+      const explicitOff = JSON.stringify({
+        version: 1,
+        nodes: [{ id: n1.id, name: "Enc-Node-Plain", endpoint: "http://127.0.0.1:8381", encrypt: false }],
+      });
+      const r2 = importNodesJson(explicitOff, "merge");
+      assert.equal(r2.updated, 1);
+      assert.equal(nodes.value.find((n) => n.id === n1.id)?.encrypt, false);
+    } finally {
+      for (const existing of [...nodes.value]) {
+        removeNode(existing.id);
+      }
+    }
   });
 
   console.log(`All ${passed} unit tests passed.`);

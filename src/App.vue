@@ -126,7 +126,9 @@ function handleUrlHashPrefill(): void {
         ? "urlPrefill.errMissingEndpoint"
         : result.code === "invalid_transport"
           ? "urlPrefill.errInvalidTransport"
-          : "urlPrefill.errParamTooLong";
+          : result.code === "invalid_encrypt"
+            ? "urlPrefill.errInvalidEncrypt"
+            : "urlPrefill.errParamTooLong";
     showToast(t(key), "error");
     return;
   }

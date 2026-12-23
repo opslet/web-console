@@ -87,6 +87,7 @@ export async function connectNode(id: string): Promise<NodeInfo> {
             password: node.mqttPassword || undefined,
           }
         : undefined,
+      Boolean(node.encrypt),
     ),
   );
   connections.set(id, conn);

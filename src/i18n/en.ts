@@ -139,6 +139,8 @@ export const en = {
   "nodeForm.storageSession": "sessionStorage (cleared when tab closes)",
   "nodeForm.storageLocal": "localStorage (plaintext, persistent)",
   "nodeForm.storageLocalWarn": "Stored in plaintext in localStorage. Do not use on shared devices.",
+  "nodeForm.encrypt": "Enable payload encryption (ChaCha20-Poly1305 / ChaCha20)",
+  "nodeForm.encryptHint": "Must match the node's --encrypt setting. Encrypts RPC, terminal, and file payloads (does not replace TLS for transport metadata).",
   "nodeForm.warnPlaintext": "Unencrypted connection to a remote host. Use https:// or wss:// on untrusted networks.",
   "nodeForm.warnPlaintextMqtt": "Unencrypted ws:// to a remote broker. Use wss:// on untrusted networks.",
   "nodeForm.warnMixedContent": "Mixed content: browsers block http:// and ws:// from HTTPS pages. Use https:// or wss://.",
@@ -499,6 +501,7 @@ export const en = {
   "importErr.invalidId": "Item #{index}: invalid id",
   "importErr.duplicateId": "Item #{index}: duplicate node id: {id}",
   "importErr.fieldMustBeString": "Item #{index}: {field} must be a string",
+  "importErr.fieldMustBeBoolean": "Item #{index}: {field} must be a boolean",
   "importErr.tokenTooLong": "Item #{index}: token too long",
   "importErr.invalidMqttNodeId": "Item #{index}: missing or invalid mqttNodeId: {value}",
   "importErr.invalidMqttPrefix": "Item #{index}: invalid mqttPrefix: {value}",
@@ -507,6 +510,7 @@ export const en = {
   // URL Hash Prefill
   "urlPrefill.errMissingEndpoint": "Invalid #add link: missing endpoint parameter",
   "urlPrefill.errInvalidTransport": "Invalid #add link: transport must be auto, ws, http, or mqtt",
+  "urlPrefill.errInvalidEncrypt": "Invalid #add link: encrypt must be 1, 0, true, or false",
   "urlPrefill.errParamTooLong": "Invalid #add link: parameter exceeds maximum length",
 } as const;
 

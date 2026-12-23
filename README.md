@@ -10,7 +10,7 @@ Single-file multi-node Web Console for `opslet`, built with Vue 3 + TypeScript +
 
 ## Key Features
 
-- **Single-file deployment & local execution**: Wire protocol codec, `HMAC-SHA256` / `HKDF` authentication, and streaming SHA-256 are implemented in pure TypeScript without depending on `window.crypto.subtle`, so it can be opened directly via `file://` or served over plaintext `http://` on an intranet.
+- **Single-file deployment & local execution**: Wire protocol codec, `HMAC-SHA256` / `HKDF` authentication, optional RFC 8439 `ChaCha20-Poly1305` / `ChaCha20` payload encryption, and streaming SHA-256 are implemented in pure TypeScript without depending on `window.crypto.subtle`, so it can be opened directly via `file://` or served over plaintext `http://` on an intranet.
 - **Multi-node management & config import/export**: Supports node grouping, search/filtering, duplicate target checks within the same group, RTT latency badges (`<80ms` / `<250ms` / `>=250ms`), light/dark themes, English / Simplified Chinese switching (auto-detecting Simplified Chinese browsers), built-in connection testing and random token generation in the node form, and `opslet-nodes.json` export/import (**merge** and **replace** modes with duplicate-node confirmation, up to `500` nodes, sanitized by default to omit tokens and MQTT passwords).
 - **Three functional panels**:
   - **Command Terminal**: Editable `CWD` with automatic `cd` tracking and remote directory picker, environment variables, ANSI color rendering, reusable command snippets, single-line (`Enter`, `100`-entry history) and multi-line script execution (`Ctrl+Enter` / `Cmd+Enter`), interactive `stdin`, process-tree termination, and parallel multi-node batch execution. The UI renders the latest `512 KiB` of output while keeping full logs in memory (`16 MiB` per entry, `64 MiB` global cap) for `.log` download.
@@ -87,6 +87,7 @@ https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.e
 | `name`, `group` | No | Display name and node group |
 | `node`, `prefix`, `user`, `pass` | No | MQTT-only: target `node_id`, topic prefix, broker username, and password |
 | `token` | No | Agent pre-shared token |
+| `encrypt` | No | Optional payload encryption (`1`/`true` or `0`/`false`; omitted or empty defaults to `false`) |
 
 After parsing, the console immediately clears the hash via `history.replaceState` and opens the form without auto-saving. Although `token` and `pass` are accepted, avoid embedding secrets in shared links or browser history.
 
@@ -94,7 +95,7 @@ After parsing, the console immediately clears the hash via `history.replaceState
 
 - **Adaptive protocol (`auto`)**: Attempts WebSocket first (connect timeout `min(timeoutMs, 8s)`, in-band 2-step auth handshake timeout `min(timeoutMs, 5s)`) and falls back to HTTP `POST /v1/rpc` on non-auth errors. You can also pin `ws`, `http`, or `mqtt` explicitly.
 - **Heartbeat & reconnect**: Connected nodes send `sys.ping` every `25s` (timeout `8s`). On unintended disconnects or `2` consecutive heartbeat failures, the WS channel automatically reconnects up to `8` times with exponential backoff (`1s..30s`); auth failures (`4401` / `UNAUTHORIZED`) stop reconnecting immediately and mark the node `error`. HTTP channels mark `error` after `2` consecutive heartbeat failures (no auto-reconnect).
-- **MQTT connection & self-healing**: Built-in MQTT 3.1.1 over WebSocket stack generates a unique `ctrl_id` and performs the 2-step auth handshake; upon receiving a signature-verified `AUTH_RESET` at runtime, pending streams are aborted and re-handshaken automatically. Editing a connected node's address, token, or transport preference automatically disconnects the existing session.
+- **MQTT connection & self-healing**: Built-in MQTT 3.1.1 over WebSocket stack generates a unique `ctrl_id` and performs the 2-step auth handshake; upon receiving a signature-verified `AUTH_RESET` at runtime, pending streams are aborted and re-handshaken automatically. Editing a connected node's address, token, transport preference, or encryption toggle automatically disconnects the existing session.
 
 ## Operational Notes
 
@@ -126,7 +127,7 @@ npm run build       # Build single-file bundle -> dist/opslet-console.html
 │   ├── client/      # NodeConnection, SignedHttpClient, MqttChannel, resumable streaming transfer & FileSink
 │   ├── components/  # Sidebar, empty-state guide, node/import-export/path-picker modals, terminal, snippets, file transfer & overview
 │   ├── i18n/        # Zero-dependency English / Simplified Chinese localization
-│   ├── proto/       # Pure TS wire protocol, security layer, MQTT-over-WS stack & streaming SHA-256
+│   ├── proto/       # Pure TS wire protocol, security layer, ChaCha20-Poly1305, MQTT-over-WS stack & streaming SHA-256
 │   ├── stores/      # Multi-node state, connections, config import/export, snippets, command exec & file transfer modules
 │   ├── styles/
 │   └── utils/       # Formatting, ANSI rendering, #add URL hash prefill & browser file download helpers

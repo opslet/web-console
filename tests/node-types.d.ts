@@ -29,10 +29,22 @@ declare module "node:crypto" {
     digest(encoding: "hex"): string;
     digest(): Uint8Array;
   }
+  interface CipherAeadLike {
+    setAAD(aad: Uint8Array): this;
+    update(data: Uint8Array): Uint8Array;
+    final(): Uint8Array;
+    getAuthTag(): NodeBuffer;
+  }
   const crypto: {
     randomBytes(size: number): Uint8Array<ArrayBuffer>;
     createHash(algorithm: string): HashLike;
     createHmac(algorithm: string, key: string | Uint8Array): HashLike;
+    createCipheriv(
+      algorithm: string,
+      key: Uint8Array,
+      iv: Uint8Array,
+      options?: { authTagLength?: number },
+    ): CipherAeadLike;
     hkdfSync(
       digest: string,
       ikm: string | Uint8Array,

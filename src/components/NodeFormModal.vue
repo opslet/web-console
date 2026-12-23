@@ -53,6 +53,7 @@ const formEndpoint = ref("");
 const formToken = ref("");
 const formTokenStorage = ref<TokenStorageMode>("memory");
 const formTransport = ref<TransportPreference>("auto");
+const formEncrypt = ref(false);
 const formMqttNodeId = ref("");
 const formMqttPrefix = ref("opslet");
 const formMqttUsername = ref("");
@@ -86,6 +87,7 @@ function populateForm(): void {
     formToken.value = source.token;
     formTokenStorage.value = resolveTokenStorageMode(source);
     formTransport.value = source.preferTransport;
+    formEncrypt.value = Boolean(source.encrypt);
     formMqttNodeId.value = props.editingNode ? (source.mqttNodeId ?? "") : "";
     formMqttPrefix.value = source.mqttPrefix || "opslet";
     formMqttUsername.value = source.mqttUsername ?? "";
@@ -96,6 +98,7 @@ function populateForm(): void {
     formName.value = prefill?.name ?? "";
     formGroup.value = prefill?.group ?? props.defaultGroup ?? "";
     formTransport.value = transport;
+    formEncrypt.value = Boolean(prefill?.encrypt);
     formEndpoint.value =
       prefill?.endpoint?.trim() ||
       (transport === "mqtt" ? DEFAULT_MQTT_ENDPOINT : DEFAULT_HTTP_ENDPOINT);
@@ -167,6 +170,7 @@ onBeforeUnmount(() => {
 watch(
   [
     formTransport,
+    formEncrypt,
     formEndpoint,
     formToken,
     formMqttNodeId,
@@ -240,6 +244,7 @@ interface ValidatedConnectionInput {
   ep: string;
   isMqtt: boolean;
   preferTransport: TransportPreference;
+  encrypt: boolean;
   token: string;
   mqttOptions?: MqttConnectionOptions;
 }
@@ -293,6 +298,7 @@ function validateConnectionFields(): ValidatedConnectionInput | null {
     ep,
     isMqtt,
     preferTransport: formTransport.value,
+    encrypt: formEncrypt.value,
     token: formToken.value,
     mqttOptions: isMqtt
       ? {
@@ -323,6 +329,7 @@ async function testConnection(): Promise<void> {
     {},
     10000,
     validated.mqttOptions,
+    validated.encrypt,
   );
   activeTestConn = conn;
   const t0 = Date.now();
@@ -400,6 +407,7 @@ function submitNodeForm(): void {
         tokenStorage: storage,
         rememberToken: storage === "local",
         preferTransport: formTransport.value,
+        encrypt: formEncrypt.value,
         ...mqttPatch,
       });
       showToast(t("nodeForm.updatedToast"), "success");
@@ -412,6 +420,7 @@ function submitNodeForm(): void {
         tokenStorage: storage,
         rememberToken: storage === "local",
         preferTransport: formTransport.value,
+        encrypt: formEncrypt.value,
         ...mqttPatch,
       });
       selectNode(created.id);
@@ -555,6 +564,15 @@ function submitNodeForm(): void {
           </div>
           <div v-if="formTokenStorage === 'local'" class="warn-banner" style="margin-top: 6px">
             {{ t("nodeForm.storageLocalWarn") }}
+          </div>
+        </div>
+        <div>
+          <label class="checkbox-label">
+            <input v-model="formEncrypt" type="checkbox" />
+            <span>{{ t("nodeForm.encrypt") }}</span>
+          </label>
+          <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
+            {{ t("nodeForm.encryptHint") }}
           </div>
         </div>
       </div>

@@ -141,6 +141,8 @@ export const zhCN: Record<MessageKey, string> = {
   "nodeForm.storageSession": "sessionStorage（关闭标签页清除）",
   "nodeForm.storageLocal": "localStorage（明文持久化）",
   "nodeForm.storageLocalWarn": "明文存于 localStorage，请勿在公共设备启用。",
+  "nodeForm.encrypt": "启用载荷加密（ChaCha20-Poly1305 / ChaCha20）",
+  "nodeForm.encryptHint": "需与节点 --encrypt 配置一致。加密控制指令、终端输出与文件载荷（不替代 TLS 对传输元数据的保护）。",
   "nodeForm.warnPlaintext": "明文连接非本机节点，非可信网络建议改用 https:// 或 wss://。",
   "nodeForm.warnPlaintextMqtt": "明文连接非本机 Broker，非可信网络建议改用 wss://。",
   "nodeForm.warnMixedContent": "HTTPS 页面下浏览器会拦截明文 http:// / ws://，请改用 https:// 或 wss://。",
@@ -501,6 +503,7 @@ export const zhCN: Record<MessageKey, string> = {
   "importErr.invalidId": "第 {index} 项 id 非法",
   "importErr.duplicateId": "第 {index} 项 id 重复：{id}",
   "importErr.fieldMustBeString": "第 {index} 项 {field} 必须为字符串",
+  "importErr.fieldMustBeBoolean": "第 {index} 项 {field} 必须为布尔值",
   "importErr.tokenTooLong": "第 {index} 项 token 过长",
   "importErr.invalidMqttNodeId": "第 {index} 项 mqttNodeId 缺失或非法：{value}",
   "importErr.invalidMqttPrefix": "第 {index} 项 mqttPrefix 非法：{value}",
@@ -509,5 +512,6 @@ export const zhCN: Record<MessageKey, string> = {
   // URL Hash Prefill
   "urlPrefill.errMissingEndpoint": "无效的 #add 链接：缺少 endpoint 参数",
   "urlPrefill.errInvalidTransport": "无效的 #add 链接：transport 仅支持 auto / ws / http / mqtt",
+  "urlPrefill.errInvalidEncrypt": "无效的 #add 链接：encrypt 仅支持 1 / 0 / true / false",
   "urlPrefill.errParamTooLong": "无效的 #add 链接：参数长度超出上限",
 };

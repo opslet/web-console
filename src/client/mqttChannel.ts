@@ -29,6 +29,7 @@ export interface MqttChannelHost {
   readonly endpoint: string;
   readonly token: string;
   readonly timeoutMs: number;
+  readonly encrypt: boolean;
   readonly mqttOptions?: MqttConnectionOptions;
   getConnectEpoch(): number;
   isConnectStale(epoch: number): boolean;
@@ -238,7 +239,7 @@ export class MqttChannel {
         return;
       }
       if (resetSession || !this.sec) {
-        this.sec = new SecSession();
+        this.sec = new SecSession({ encrypt: this.host.encrypt });
       }
       const sec = this.sec;
       let settled = false;

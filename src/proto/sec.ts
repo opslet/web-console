@@ -7,20 +7,28 @@
  * plain `http://` LAN origins and `file://` contexts.
  */
 
+import { aeadOpen, aeadSeal, ChaCha20Stream, chacha20Xor } from "./chacha20poly1305.ts";
 import { bytesToHex, Sha256, sha256Hex } from "./sha256.ts";
+
+export { aeadOpen, aeadSeal, ChaCha20Stream, chacha20Xor };
 
 export const SEC_MAGIC_0 = 0x4f; // 'O'
 export const SEC_MAGIC_1 = 0x53; // 'S'
 export const SEC_VER_ALG = 0x11;
+export const SEC_VER_ALG_AEAD = 0x12;
 export const SEC_HDR_SIZE = 20;
 export const SEC_MAC_SIZE = 16;
 export const SEC_OVERHEAD = SEC_HDR_SIZE + SEC_MAC_SIZE; // 36
 export const SEC_NONCE_SIZE = 16;
+export const SEC_AEAD_NONCE_SIZE = 12;
 export const SEC_MAX_NODE_ID_LEN = 127;
+export const SEC_STATUS_MIN_SIZE = 37;
+export const SEC_STATUS_MAX_SIZE = 1024;
 
 export const EMPTY_SHA256_HEX =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 export const HTTP_SCHEME = "OPSLET-HMAC-SHA256";
+export const HTTP_SCHEME_ENC = "OPSLET-HMAC-SHA256-ENC";
 export const HANDSHAKE_TIMEOUT_MS = 5_000;
 export const REKEY_SEQ = 1n << 63n;
 
@@ -30,6 +38,7 @@ export const RecType = {
   AUTH_RESET: 0x03,
   DATA_CTRL: 0x04,
   DATA_FRAME: 0x05,
+  STATUS: 0x06,
 } as const;
 export type RecType = (typeof RecType)[keyof typeof RecType];
 
@@ -138,11 +147,20 @@ function writeU64BE(buf: Uint8Array, off: number, val: bigint): void {
   dv.setUint32(4, Number(val & 0xffffffffn), false);
 }
 
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.byteLength; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
 export function deriveSessionKeys(
   sk: string | Uint8Array,
   nonceInit: Uint8Array,
   nonceResp: Uint8Array,
   channelId: string,
+  encrypt = false,
 ): { sid: bigint; kC2a: Uint8Array; kA2c: Uint8Array } {
   if (nonceInit.byteLength !== SEC_NONCE_SIZE || nonceResp.byteLength !== SEC_NONCE_SIZE) {
     throw new Error("invalid handshake nonce length");
@@ -155,15 +173,75 @@ export function deriveSessionKeys(
   salt.set(nonceInit, 0);
   salt.set(nonceResp, SEC_NONCE_SIZE);
   const prk = hkdfExtract(salt, skBytes);
-  const info = utf8Encoder.encode(`opslet-sec-v1|${channelId}`);
+  const label = encrypt ? "opslet-sec-v1-aead" : "opslet-sec-v1";
+  const info = utf8Encoder.encode(`${label}|${channelId}`);
   const okm = hkdfExpand(prk, info, 72);
-  let sid = readU64BE(okm, 0);
-  if (sid === 0n) sid = 1n;
-  return {
-    sid,
-    kC2a: okm.slice(8, 40),
-    kA2c: okm.slice(40, 72),
-  };
+  try {
+    let sid = readU64BE(okm, 0);
+    if (sid === 0n) sid = 1n;
+    return {
+      sid,
+      kC2a: okm.slice(8, 40),
+      kA2c: okm.slice(40, 72),
+    };
+  } finally {
+    salt.fill(0);
+    prk.fill(0);
+    okm.fill(0);
+  }
+}
+
+export function deriveHttpReqKey(
+  sk: string | Uint8Array,
+  reqNonceHex: string,
+  nodeId = "",
+): { key: Uint8Array; nonce: Uint8Array } {
+  if (!isLowerHex(reqNonceHex, 32)) {
+    throw new Error("invalid reqNonceHex: expected 32 lowercase hex chars");
+  }
+  const skBytes = toBytes(sk);
+  if (skBytes.byteLength === 0) {
+    throw new Error("empty secret key");
+  }
+  const salt = hexToBytes(reqNonceHex);
+  const prk = hkdfExtract(salt, skBytes);
+  const info = utf8Encoder.encode(`opslet-http-enc-req-v1|${nodeId}`);
+  const okm = hkdfExpand(prk, info, 44);
+  try {
+    return { key: okm.slice(0, 32), nonce: okm.slice(32, 44) };
+  } finally {
+    salt.fill(0);
+    prk.fill(0);
+    okm.fill(0);
+  }
+}
+
+export function deriveHttpRespKey(
+  sk: string | Uint8Array,
+  reqNonceHex: string,
+  respNonceHex: string,
+  nodeId = "",
+): { key: Uint8Array; nonce: Uint8Array } {
+  if (!isLowerHex(reqNonceHex, 32) || !isLowerHex(respNonceHex, 32)) {
+    throw new Error("invalid HTTP nonce hex: expected 32 lowercase hex chars");
+  }
+  const skBytes = toBytes(sk);
+  if (skBytes.byteLength === 0) {
+    throw new Error("empty secret key");
+  }
+  const salt = new Uint8Array(32);
+  salt.set(hexToBytes(reqNonceHex), 0);
+  salt.set(hexToBytes(respNonceHex), 16);
+  const prk = hkdfExtract(salt, skBytes);
+  const info = utf8Encoder.encode(`opslet-http-enc-resp-v1|${nodeId}`);
+  const okm = hkdfExpand(prk, info, 44);
+  try {
+    return { key: okm.slice(0, 32), nonce: okm.slice(32, 44) };
+  } finally {
+    salt.fill(0);
+    prk.fill(0);
+    okm.fill(0);
+  }
 }
 
 export function isLowerHex(s: string, expectedLen: number): boolean {
@@ -188,12 +266,26 @@ export function parseU64Strict(s: string | null | undefined): number | null {
   return Number.isSafeInteger(num) ? num : null;
 }
 
-export function parseAuthSig(hdrVal: string | null | undefined): string | null {
+export function parseAuthSigEx(
+  hdrVal: string | null | undefined,
+): { sig: string; encrypt: boolean } | null {
   if (!hdrVal) return null;
+  const encPrefix = `${HTTP_SCHEME_ENC} `;
+  if (hdrVal.startsWith(encPrefix)) {
+    const sig = hdrVal.slice(encPrefix.length);
+    return isLowerHex(sig, 64) ? { sig, encrypt: true } : null;
+  }
   const prefix = `${HTTP_SCHEME} `;
-  if (!hdrVal.startsWith(prefix)) return null;
-  const sig = hdrVal.slice(prefix.length);
-  return isLowerHex(sig, 64) ? sig : null;
+  if (hdrVal.startsWith(prefix)) {
+    const sig = hdrVal.slice(prefix.length);
+    return isLowerHex(sig, 64) ? { sig, encrypt: false } : null;
+  }
+  return null;
+}
+
+export function parseAuthSig(hdrVal: string | null | undefined): string | null {
+  const parsed = parseAuthSigEx(hdrVal);
+  return parsed && !parsed.encrypt ? parsed.sig : null;
 }
 
 export function genNonceHex(): string {
@@ -226,6 +318,7 @@ export function signHttpReq(
   reqTs: number,
   reqNonceHex: string,
   contentSha256Hex: string,
+  encrypt = false,
 ): string {
   const skBytes = toBytes(sk);
   if (skBytes.byteLength === 0) {
@@ -251,7 +344,7 @@ export function signHttpReq(
     throw new Error("invalid contentSha256Hex: expected 64 lowercase hex chars");
   }
   const canonical = [
-    "opslet-http-req-v1",
+    encrypt ? "opslet-http-req-enc-v1" : "opslet-http-req-v1",
     method.toUpperCase(),
     path,
     rawQuery,
@@ -274,6 +367,7 @@ export function signHttpResp(
   respTs: number,
   respNonceHex: string,
   contentSha256Hex: string,
+  encrypt = false,
 ): string {
   const skBytes = toBytes(sk);
   if (skBytes.byteLength === 0) {
@@ -305,7 +399,7 @@ export function signHttpResp(
     throw new Error("invalid contentSha256Hex: expected 64 lowercase hex chars");
   }
   const canonical = [
-    "opslet-http-resp-v1",
+    encrypt ? "opslet-http-resp-enc-v1" : "opslet-http-resp-v1",
     String(Math.trunc(httpStatus)),
     method.toUpperCase(),
     path,
@@ -328,11 +422,23 @@ export function buildHttpReqHeaders(
   contentSha256Hex: string,
   reqTs: number,
   reqNonceHex?: string,
+  encrypt = false,
 ): { headers: Record<string, string>; nonce: string } {
   const nonce = reqNonceHex ?? genNonceHex();
-  const sig = signHttpReq(sk, method, path, rawQuery, nodeId, reqTs, nonce, contentSha256Hex);
+  const sig = signHttpReq(
+    sk,
+    method,
+    path,
+    rawQuery,
+    nodeId,
+    reqTs,
+    nonce,
+    contentSha256Hex,
+    encrypt,
+  );
+  const scheme = encrypt ? HTTP_SCHEME_ENC : HTTP_SCHEME;
   const headers: Record<string, string> = {
-    Authorization: `${HTTP_SCHEME} ${sig}`,
+    Authorization: `${scheme} ${sig}`,
     "X-Opslet-Ts": String(Math.trunc(reqTs)),
     "X-Opslet-Nonce": nonce,
     "X-Opslet-Content-Sha256": contentSha256Hex,
@@ -356,19 +462,27 @@ export function verifyHttpResp(
   hdrNonce: string | null | undefined,
   hdrContentSha256: string | null | undefined,
   actualBodySha256Hex?: string,
-): { ok: boolean; respTs: number | null; contentSha256: string | null; reason?: string } {
-  const providedSig = parseAuthSig(hdrSig);
+  expectedEncrypt = false,
+): {
+  ok: boolean;
+  respTs: number | null;
+  contentSha256: string | null;
+  respNonce: string | null;
+  reason?: string;
+} {
+  const parsedAuth = parseAuthSigEx(hdrSig);
   const respTs = parseU64Strict(hdrTs);
   if (
     !sk ||
-    providedSig === null ||
+    parsedAuth === null ||
+    parsedAuth.encrypt !== expectedEncrypt ||
     respTs === null ||
     !hdrNonce ||
     !isLowerHex(hdrNonce, 32) ||
     !hdrContentSha256 ||
     !isLowerHex(hdrContentSha256, 64)
   ) {
-    return { ok: false, respTs: null, contentSha256: null };
+    return { ok: false, respTs: null, contentSha256: null, respNonce: null };
   }
 
   let expectedSig: string;
@@ -384,21 +498,28 @@ export function verifyHttpResp(
       respTs,
       hdrNonce,
       hdrContentSha256,
+      expectedEncrypt,
     );
   } catch {
-    return { ok: false, respTs: null, contentSha256: null, reason: "invalid_params" };
+    return {
+      ok: false,
+      respTs: null,
+      contentSha256: null,
+      respNonce: null,
+      reason: "invalid_params",
+    };
   }
-  if (!ctEqual(providedSig, expectedSig)) {
-    return { ok: false, respTs: null, contentSha256: null };
+  if (!ctEqual(parsedAuth.sig, expectedSig)) {
+    return { ok: false, respTs: null, contentSha256: null, respNonce: null };
   }
 
   if (actualBodySha256Hex !== undefined) {
     if (!isLowerHex(actualBodySha256Hex, 64) || !ctEqual(actualBodySha256Hex, hdrContentSha256)) {
-      return { ok: false, respTs: null, contentSha256: null };
+      return { ok: false, respTs: null, contentSha256: null, respNonce: null };
     }
   }
 
-  return { ok: true, respTs, contentSha256: hdrContentSha256 };
+  return { ok: true, respTs, contentSha256: hdrContentSha256, respNonce: hdrNonce };
 }
 
 // =========================================================================
@@ -440,6 +561,7 @@ export class ReplayWindow {
 }
 
 export interface SecRecord {
+  verAlg: number;
   flags: number;
   sid: bigint;
   seq: bigint;
@@ -448,7 +570,11 @@ export interface SecRecord {
 
 export function peekRecord(data: Uint8Array): SecRecord | null {
   if (data.byteLength < SEC_OVERHEAD) return null;
-  if (data[0] !== SEC_MAGIC_0 || data[1] !== SEC_MAGIC_1 || data[2] !== SEC_VER_ALG) {
+  if (data[0] !== SEC_MAGIC_0 || data[1] !== SEC_MAGIC_1) {
+    return null;
+  }
+  const verAlg = data[2];
+  if (verAlg !== SEC_VER_ALG && verAlg !== SEC_VER_ALG_AEAD) {
     return null;
   }
   const flags = data[3];
@@ -456,11 +582,31 @@ export function peekRecord(data: Uint8Array): SecRecord | null {
     return null;
   }
   return {
+    verAlg,
     flags,
     sid: readU64BE(data, 4),
     seq: readU64BE(data, 12),
     payload: data.subarray(SEC_HDR_SIZE, data.byteLength - SEC_MAC_SIZE),
   };
+}
+
+function buildAeadAad(aad: string | Uint8Array, hdr20: Uint8Array): Uint8Array {
+  const aadBytes = toBytes(aad);
+  if (aadBytes.byteLength > 0xffff) {
+    throw new Error("AAD exceeds 65535 bytes");
+  }
+  const out = new Uint8Array(2 + aadBytes.byteLength + hdr20.byteLength);
+  out[0] = (aadBytes.byteLength >>> 8) & 0xff;
+  out[1] = aadBytes.byteLength & 0xff;
+  out.set(aadBytes, 2);
+  out.set(hdr20, 2 + aadBytes.byteLength);
+  return out;
+}
+
+function makeAeadNonce(seq: bigint): Uint8Array {
+  const nonce = new Uint8Array(SEC_AEAD_NONCE_SIZE);
+  writeU64BE(nonce, 4, seq);
+  return nonce;
 }
 
 function computeRecMac(key: Uint8Array, aad: string | Uint8Array, hdrAndPayload: Uint8Array): Uint8Array {
@@ -483,11 +629,12 @@ export function sealRecord(
   key: Uint8Array,
   aad: string | Uint8Array,
   payload: Uint8Array,
+  verAlg = SEC_VER_ALG,
 ): Uint8Array {
   const out = new Uint8Array(SEC_HDR_SIZE + payload.byteLength + SEC_MAC_SIZE);
   out[0] = SEC_MAGIC_0;
   out[1] = SEC_MAGIC_1;
-  out[2] = SEC_VER_ALG;
+  out[2] = verAlg & 0xff;
   out[3] = flags & 0xff;
   writeU64BE(out, 4, sid);
   writeU64BE(out, 12, seq);
@@ -505,6 +652,127 @@ export function verifyRecordMac(data: Uint8Array, key: Uint8Array, aad: string |
   return ctEqual(expected, data.subarray(data.byteLength - SEC_MAC_SIZE));
 }
 
+export function sealRecordAead(
+  flags: number,
+  sid: bigint,
+  seq: bigint,
+  key: Uint8Array,
+  aad: string | Uint8Array,
+  plaintext: Uint8Array,
+): Uint8Array {
+  const out = new Uint8Array(SEC_HDR_SIZE + plaintext.byteLength + SEC_MAC_SIZE);
+  out[0] = SEC_MAGIC_0;
+  out[1] = SEC_MAGIC_1;
+  out[2] = SEC_VER_ALG_AEAD;
+  out[3] = flags & 0xff;
+  writeU64BE(out, 4, sid);
+  writeU64BE(out, 12, seq);
+  const hdr = out.subarray(0, SEC_HDR_SIZE);
+  const { ciphertext, tag } = aeadSeal(key, makeAeadNonce(seq), buildAeadAad(aad, hdr), plaintext);
+  out.set(ciphertext, SEC_HDR_SIZE);
+  out.set(tag, SEC_HDR_SIZE + ciphertext.byteLength);
+  return out;
+}
+
+export function openRecordAead(
+  data: Uint8Array,
+  key: Uint8Array,
+  aad: string | Uint8Array,
+): Uint8Array | null {
+  if (data.byteLength < SEC_OVERHEAD) return null;
+  if (data[0] !== SEC_MAGIC_0 || data[1] !== SEC_MAGIC_1 || data[2] !== SEC_VER_ALG_AEAD) {
+    return null;
+  }
+  const hdr = data.subarray(0, SEC_HDR_SIZE);
+  const seq = readU64BE(data, 12);
+  const ct = data.subarray(SEC_HDR_SIZE, data.byteLength - SEC_MAC_SIZE);
+  const tag = data.subarray(data.byteLength - SEC_MAC_SIZE);
+  return aeadOpen(key, makeAeadNonce(seq), buildAeadAad(aad, hdr), ct, tag);
+}
+
+export function sealMqttStatus(
+  sk: string | Uint8Array,
+  fullStatusTopic: string,
+  plaintext: Uint8Array | string,
+  salt?: Uint8Array,
+): Uint8Array {
+  const skBytes = toBytes(sk);
+  if (skBytes.byteLength === 0) throw new Error("sk must be non-empty");
+  if (!fullStatusTopic) throw new Error("fullStatusTopic must be non-empty");
+  const ptBytes = toBytes(plaintext);
+  if (ptBytes.byteLength === 0) throw new Error("MQTT status plaintext must be non-empty");
+  if (SEC_OVERHEAD + ptBytes.byteLength > SEC_STATUS_MAX_SIZE) {
+    throw new Error("MQTT status payload exceeds maximum size");
+  }
+  const statusSalt = salt ?? randomBytes(SEC_NONCE_SIZE);
+  if (statusSalt.byteLength !== SEC_NONCE_SIZE) throw new Error("status salt must be 16 bytes");
+  const prk = hkdfExtract(statusSalt, skBytes);
+  const okm = hkdfExpand(prk, utf8Encoder.encode(`opslet-mqtt-status-v1-aead|${fullStatusTopic}`), 44);
+  try {
+    const out = new Uint8Array(SEC_HDR_SIZE + ptBytes.byteLength + SEC_MAC_SIZE);
+    out[0] = SEC_MAGIC_0;
+    out[1] = SEC_MAGIC_1;
+    out[2] = SEC_VER_ALG_AEAD;
+    out[3] = RecType.STATUS;
+    out.set(statusSalt, 4);
+    const hdr = out.subarray(0, SEC_HDR_SIZE);
+    const { ciphertext, tag } = aeadSeal(
+      okm.subarray(0, 32),
+      okm.subarray(32, 44),
+      buildAeadAad(`mqtt:status:${fullStatusTopic}`, hdr),
+      ptBytes,
+    );
+    out.set(ciphertext, SEC_HDR_SIZE);
+    out.set(tag, SEC_HDR_SIZE + ciphertext.byteLength);
+    return out;
+  } finally {
+    prk.fill(0);
+    okm.fill(0);
+  }
+}
+
+export function openMqttStatus(
+  sk: string | Uint8Array,
+  fullStatusTopic: string,
+  pkt: Uint8Array,
+): Uint8Array | null {
+  if (
+    !fullStatusTopic ||
+    pkt.byteLength < SEC_STATUS_MIN_SIZE ||
+    pkt.byteLength > SEC_STATUS_MAX_SIZE
+  ) {
+    return null;
+  }
+  if (
+    pkt[0] !== SEC_MAGIC_0 ||
+    pkt[1] !== SEC_MAGIC_1 ||
+    pkt[2] !== SEC_VER_ALG_AEAD ||
+    pkt[3] !== RecType.STATUS
+  ) {
+    return null;
+  }
+  const skBytes = toBytes(sk);
+  if (skBytes.byteLength === 0) return null;
+  const hdr = pkt.subarray(0, SEC_HDR_SIZE);
+  const statusSalt = pkt.subarray(4, SEC_HDR_SIZE);
+  const prk = hkdfExtract(statusSalt, skBytes);
+  const okm = hkdfExpand(prk, utf8Encoder.encode(`opslet-mqtt-status-v1-aead|${fullStatusTopic}`), 44);
+  try {
+    const ct = pkt.subarray(SEC_HDR_SIZE, pkt.byteLength - SEC_MAC_SIZE);
+    const tag = pkt.subarray(pkt.byteLength - SEC_MAC_SIZE);
+    return aeadOpen(
+      okm.subarray(0, 32),
+      okm.subarray(32, 44),
+      buildAeadAad(`mqtt:status:${fullStatusTopic}`, hdr),
+      ct,
+      tag,
+    );
+  } finally {
+    prk.fill(0);
+    okm.fill(0);
+  }
+}
+
 interface SessionKeys {
   sid: bigint;
   kC2a: Uint8Array;
@@ -517,12 +785,21 @@ const U64_MAX = 0xffffffffffffffffn;
 const PREV_GRACE_MS = 15000;
 
 export class SecSession {
+  readonly encrypt: boolean;
   private active: SessionKeys | null = null;
   private prev: SessionKeys | null = null;
   private prevExpiresMs = 0;
   private hsInFlight = false;
   private hsStartedMs = 0;
   private hsNonceInit: Uint8Array = new Uint8Array(0);
+
+  constructor(opts?: { encrypt?: boolean }) {
+    this.encrypt = Boolean(opts?.encrypt);
+  }
+
+  get expectedVerAlg(): number {
+    return this.encrypt ? SEC_VER_ALG_AEAD : SEC_VER_ALG;
+  }
 
   get isReady(): boolean {
     return this.active !== null;
@@ -548,6 +825,15 @@ export class SecSession {
   }
 
   reset(): void {
+    if (this.active) {
+      this.active.kC2a.fill(0);
+      this.active.kA2c.fill(0);
+    }
+    if (this.prev) {
+      this.prev.kC2a.fill(0);
+      this.prev.kA2c.fill(0);
+    }
+    this.hsNonceInit.fill(0);
     this.active = null;
     this.prev = null;
     this.prevExpiresMs = 0;
@@ -570,7 +856,7 @@ export class SecSession {
     payload.set(nonceInit, 0);
     payload[SEC_NONCE_SIZE] = nidBytes.byteLength;
     payload.set(nidBytes, SEC_NONCE_SIZE + 1);
-    const pkt = sealRecord(RecType.AUTH_INIT, 0n, 0n, skBytes, txAad, payload);
+    const pkt = sealRecord(RecType.AUTH_INIT, 0n, 0n, skBytes, txAad, payload, this.expectedVerAlg);
     this.hsInFlight = true;
     this.hsStartedMs = monoMs();
     this.hsNonceInit = nonceInit;
@@ -582,7 +868,13 @@ export class SecSession {
     const skBytes = toBytes(sk);
     if (skBytes.byteLength === 0) return false;
     const rec = peekRecord(pkt);
-    if (!rec || rec.flags !== RecType.AUTH_RESP || rec.sid === 0n || rec.seq !== 0n) {
+    if (
+      !rec ||
+      rec.verAlg !== this.expectedVerAlg ||
+      rec.flags !== RecType.AUTH_RESP ||
+      rec.sid === 0n ||
+      rec.seq !== 0n
+    ) {
       return false;
     }
     if (rec.payload.byteLength !== SEC_NONCE_SIZE * 2) return false;
@@ -592,7 +884,13 @@ export class SecSession {
     const nonceResp = rec.payload.subarray(SEC_NONCE_SIZE);
     if (!ctEqual(nonceInit, this.hsNonceInit)) return false;
 
-    const { sid, kC2a, kA2c } = deriveSessionKeys(skBytes, nonceInit, nonceResp, channelId);
+    const { sid, kC2a, kA2c } = deriveSessionKeys(
+      skBytes,
+      nonceInit,
+      nonceResp,
+      channelId,
+      this.encrypt,
+    );
     if (sid !== rec.sid) return false;
 
     if (this.active) {
@@ -623,6 +921,7 @@ export class SecSession {
     if (skBytes.byteLength === 0) return false;
     const rec = peekRecord(pkt);
     if (!rec) return false;
+    if (rec.verAlg !== this.expectedVerAlg) return false;
     if (rec.flags !== RecType.AUTH_RESET) return false;
     if (rec.seq !== 0n) return false;
     if (rec.sid !== this.active.sid) return false;
@@ -641,7 +940,9 @@ export class SecSession {
       throw new Error("security session sequence exhausted");
     }
     const nextSeq = this.active.txSeq + 1n;
-    const pkt = sealRecord(recType, this.active.sid, nextSeq, this.active.kC2a, txAad, payload);
+    const pkt = this.encrypt
+      ? sealRecordAead(recType, this.active.sid, nextSeq, this.active.kC2a, txAad, payload)
+      : sealRecord(recType, this.active.sid, nextSeq, this.active.kC2a, txAad, payload);
     this.active.txSeq = nextSeq;
     return { pkt, needRekey: nextSeq >= REKEY_SEQ };
   }
@@ -649,10 +950,24 @@ export class SecSession {
   unwrapData(
     rxAad: string,
     pkt: Uint8Array,
-  ): { ok: boolean; flags: number; payload: Uint8Array } {
+  ): { ok: boolean; verMismatch?: boolean; flags: number; payload: Uint8Array } {
     if (!this.active) return { ok: false, flags: 0, payload: new Uint8Array(0) };
+    if (
+      pkt.byteLength >= SEC_OVERHEAD &&
+      pkt[0] === SEC_MAGIC_0 &&
+      pkt[1] === SEC_MAGIC_1 &&
+      pkt[2] !== this.expectedVerAlg
+    ) {
+      return { ok: false, verMismatch: true, flags: pkt[3], payload: new Uint8Array(0) };
+    }
     const rec = peekRecord(pkt);
-    if (!rec || (rec.flags !== RecType.DATA_CTRL && rec.flags !== RecType.DATA_FRAME)) {
+    if (!rec) {
+      return { ok: false, flags: 0, payload: new Uint8Array(0) };
+    }
+    if (rec.verAlg !== this.expectedVerAlg) {
+      return { ok: false, verMismatch: true, flags: rec.flags, payload: new Uint8Array(0) };
+    }
+    if (rec.flags !== RecType.DATA_CTRL && rec.flags !== RecType.DATA_FRAME) {
       return { ok: false, flags: 0, payload: new Uint8Array(0) };
     }
     if (rec.seq === 0n) {
@@ -662,11 +977,18 @@ export class SecSession {
       this.prev = null;
       this.prevExpiresMs = 0;
     }
+    const openKey = (kA2c: Uint8Array): Uint8Array | null => {
+      if (this.encrypt) {
+        return openRecordAead(pkt, kA2c, rxAad);
+      }
+      return verifyRecordMac(pkt, kA2c, rxAad) ? rec.payload : null;
+    };
     if (rec.sid === this.active.sid) {
       if (!this.active.rxWin.check(rec.seq)) {
         return { ok: false, flags: 0, payload: new Uint8Array(0) };
       }
-      if (!verifyRecordMac(pkt, this.active.kA2c, rxAad)) {
+      const pt = openKey(this.active.kA2c);
+      if (pt === null) {
         return { ok: false, flags: 0, payload: new Uint8Array(0) };
       }
       this.active.rxWin.accept(rec.seq);
@@ -674,17 +996,18 @@ export class SecSession {
         this.prev = null;
         this.prevExpiresMs = 0;
       }
-      return { ok: true, flags: rec.flags, payload: rec.payload };
+      return { ok: true, flags: rec.flags, payload: pt };
     }
     if (this.prev && rec.sid === this.prev.sid) {
       if (!this.prev.rxWin.check(rec.seq)) {
         return { ok: false, flags: 0, payload: new Uint8Array(0) };
       }
-      if (!verifyRecordMac(pkt, this.prev.kA2c, rxAad)) {
+      const pt = openKey(this.prev.kA2c);
+      if (pt === null) {
         return { ok: false, flags: 0, payload: new Uint8Array(0) };
       }
       this.prev.rxWin.accept(rec.seq);
-      return { ok: true, flags: rec.flags, payload: rec.payload };
+      return { ok: true, flags: rec.flags, payload: pt };
     }
     return { ok: false, flags: 0, payload: new Uint8Array(0) };
   }

@@ -201,6 +201,7 @@ function safeLoadNodes(): ManagedNode[] {
         rememberToken: tokenStorage === "local",
         tokenStorage,
         preferTransport: pref,
+        encrypt: o.encrypt === true,
         mqttNodeId: mqttNodeId || undefined,
         mqttPrefix: pref === "mqtt" || mqttPrefix !== "opslet" ? mqttPrefix : undefined,
         mqttUsername,

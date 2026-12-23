@@ -44,6 +44,7 @@ export interface ManagedNode {
   rememberToken?: boolean;
   tokenStorage?: TokenStorageMode;
   preferTransport: TransportPreference;
+  encrypt?: boolean;
   mqttNodeId?: string;
   mqttPrefix?: string;
   mqttUsername?: string;

@@ -14,8 +14,13 @@ import {
 import {
   adjustedWallMs,
   buildHttpReqHeaders,
+  ChaCha20Stream,
+  chacha20Xor,
   ctEqual,
+  deriveHttpReqKey,
+  deriveHttpRespKey,
   EMPTY_SHA256_HEX,
+  genNonceHex,
   parseU64Strict,
   sha256BytesHex,
   verifyHttpResp,
@@ -65,7 +70,7 @@ interface SignedReqInfo {
 
 interface RawHttpResponse {
   status: number;
-  bodyText: string;
+  bodyBytes: Uint8Array;
   bodySha256: string;
   getHeader: (name: string) => string | null;
 }
@@ -96,17 +101,19 @@ export class SignedHttpClient {
   private readonly token: string;
   private readonly timeoutMs: number;
   private readonly getHttpBase: () => string;
+  private readonly encrypt: boolean;
   private clockOffsetMs = 0;
   private readonly activeControllers = new Set<AbortController>();
   private readonly activeXhrs = new Set<XMLHttpRequest>();
 
-  constructor(token: string, timeoutMs: number, getHttpBase: () => string) {
+  constructor(token: string, timeoutMs: number, getHttpBase: () => string, encrypt = false) {
     if (!token) {
       throw new OpsletError(ErrorCode.BAD_REQUEST, "authentication token is required");
     }
     this.token = token;
     this.timeoutMs = timeoutMs;
     this.getHttpBase = getHttpBase;
+    this.encrypt = Boolean(encrypt);
   }
 
   abortInFlight(): void {
@@ -128,10 +135,59 @@ export class SignedHttpClient {
     this.activeXhrs.clear();
   }
 
+  private encryptReqBytes(plain: Uint8Array, reqNonce: string): Uint8Array {
+    if (!this.encrypt || plain.byteLength === 0) return plain;
+    const { key, nonce } = deriveHttpReqKey(this.token, reqNonce, "");
+    try {
+      return chacha20Xor(key, nonce, plain);
+    } finally {
+      key.fill(0);
+      nonce.fill(0);
+    }
+  }
+
+  private decryptRespBytes(
+    wire: Uint8Array,
+    reqNonce: string,
+    respNonce: string | null,
+    op: string,
+  ): Uint8Array {
+    if (!this.encrypt || wire.byteLength === 0) return wire;
+    if (!respNonce) {
+      throw new OpsletError(ErrorCode.UNAUTHORIZED, "missing HTTP response nonce", op);
+    }
+    const { key, nonce } = deriveHttpRespKey(this.token, reqNonce, respNonce, "");
+    try {
+      return chacha20Xor(key, nonce, wire);
+    } finally {
+      key.fill(0);
+      nonce.fill(0);
+    }
+  }
+
+  private createRespDecryptStream(
+    reqNonce: string,
+    respNonce: string | null,
+    op: string,
+  ): ChaCha20Stream | undefined {
+    if (!this.encrypt) return undefined;
+    if (!respNonce) {
+      throw new OpsletError(ErrorCode.UNAUTHORIZED, "missing HTTP response nonce", op);
+    }
+    const { key, nonce } = deriveHttpRespKey(this.token, reqNonce, respNonce, "");
+    try {
+      return new ChaCha20Stream(key, nonce, 0);
+    } finally {
+      key.fill(0);
+      nonce.fill(0);
+    }
+  }
+
   private signRequestHeaders(
     method: string,
     urlStr: string,
     contentSha256Hex: string,
+    reqNonceHex?: string,
   ): SignedReqInfo {
     const u = new URL(urlStr);
     const reqPath = u.pathname || "/";
@@ -144,6 +200,8 @@ export class SignedHttpClient {
       "",
       contentSha256Hex,
       adjustedWallMs(this.clockOffsetMs),
+      reqNonceHex,
+      this.encrypt,
     );
     return { headers, reqNonce: nonce, reqPath, rawQuery };
   }
@@ -158,7 +216,7 @@ export class SignedHttpClient {
     actualBodySha256Hex: string | undefined,
     op: string,
     allowRetry: boolean,
-  ): { retrySkew: boolean; contentSha256: string | null } {
+  ): { retrySkew: boolean; contentSha256: string | null; respNonce: string | null } {
     const vr = verifyHttpResp(
       this.token,
       status,
@@ -172,13 +230,14 @@ export class SignedHttpClient {
       getHeader("X-Opslet-Nonce"),
       getHeader("X-Opslet-Content-Sha256"),
       actualBodySha256Hex,
+      this.encrypt,
     );
     if (status === 401) {
       if (vr.ok && allowRetry) {
         const srvTs = parseU64Strict(getHeader("X-Opslet-Server-Ts"));
         if (srvTs !== null && vr.respTs !== null && srvTs === vr.respTs) {
           this.clockOffsetMs = srvTs - wallMs();
-          return { retrySkew: true, contentSha256: vr.contentSha256 };
+          return { retrySkew: true, contentSha256: vr.contentSha256, respNonce: vr.respNonce };
         }
       }
       throw new OpsletError(ErrorCode.UNAUTHORIZED, "unauthorized", op);
@@ -186,15 +245,14 @@ export class SignedHttpClient {
     if (!vr.ok) {
       throw new OpsletError(ErrorCode.UNAUTHORIZED, "invalid HTTP response signature", op);
     }
-    return { retrySkew: false, contentSha256: vr.contentSha256 };
+    return { retrySkew: false, contentSha256: vr.contentSha256, respNonce: vr.respNonce };
   }
 
   private async runFetchWithRetry<T>(params: {
     method: string;
     urlStr: string;
-    contentSha256Hex: string;
+    plainBody?: Uint8Array;
     extraHeaders?: Record<string, string>;
-    body?: BodyInit;
     timeoutMs: number;
     parentSignal?: AbortSignal;
     op: string;
@@ -214,7 +272,19 @@ export class SignedHttpClient {
       if (params.precheckAbort && params.parentSignal?.aborted) {
         throw new OpsletError(ErrorCode.INTERNAL_ERROR, params.cancelMsg, params.op);
       }
-      const signed = this.signRequestHeaders(params.method, params.urlStr, params.contentSha256Hex);
+      const reqNonce = genNonceHex();
+      const wireBytes =
+        params.plainBody !== undefined ? this.encryptReqBytes(params.plainBody, reqNonce) : undefined;
+      const contentSha256Hex =
+        wireBytes !== undefined && wireBytes.byteLength > 0
+          ? sha256BytesHex(wireBytes)
+          : EMPTY_SHA256_HEX;
+      const signed = this.signRequestHeaders(
+        params.method,
+        params.urlStr,
+        contentSha256Hex,
+        reqNonce,
+      );
       const controller = new AbortController();
       let timedOut = false;
       this.activeControllers.add(controller);
@@ -243,10 +313,21 @@ export class SignedHttpClient {
           ...(params.extraHeaders ?? {}),
           ...signed.headers,
         };
+        if (this.encrypt && wireBytes !== undefined && wireBytes.byteLength > 0) {
+          headers["Content-Type"] = "application/octet-stream";
+        }
+        const bodyPayload: BodyInit | undefined =
+          wireBytes !== undefined
+            ? wireBytes.buffer instanceof ArrayBuffer &&
+              wireBytes.byteOffset === 0 &&
+              wireBytes.byteLength === wireBytes.buffer.byteLength
+              ? wireBytes.buffer
+              : new Uint8Array(wireBytes).buffer
+            : undefined;
         const resp = await fetch(params.urlStr, {
           method: params.method,
           headers,
-          body: params.body,
+          body: bodyPayload,
           signal: controller.signal,
         });
         const outcome = await params.onResponse({
@@ -283,7 +364,6 @@ export class SignedHttpClient {
   private async fetchSignedEnvelope(params: {
     method: string;
     urlStr: string;
-    contentSha256Hex: string;
     extraHeaders?: Record<string, string>;
     body?: string;
     timeoutMs: number;
@@ -293,12 +373,12 @@ export class SignedHttpClient {
     cancelMsg: string;
     onReply?: (d: Record<string, unknown>) => void;
   }): Promise<Record<string, unknown>> {
+    const plainBody = params.body !== undefined ? utf8Encode(params.body) : undefined;
     return this.runFetchWithRetry<Record<string, unknown>>({
       method: params.method,
       urlStr: params.urlStr,
-      contentSha256Hex: params.contentSha256Hex,
+      plainBody,
       extraHeaders: params.extraHeaders,
-      body: params.body,
       timeoutMs: params.timeoutMs,
       parentSignal: params.parentSignal,
       op: params.op,
@@ -306,7 +386,6 @@ export class SignedHttpClient {
       cancelMsg: params.cancelMsg,
       onResponse: async ({ resp, signed, attempt }) => {
         const raw = new Uint8Array(await resp.arrayBuffer());
-        const text = utf8Decode(raw);
         const respCheck = this.checkSignedResponse(
           resp.status,
           params.method,
@@ -321,6 +400,8 @@ export class SignedHttpClient {
         if (respCheck.retrySkew) {
           return { retry: true };
         }
+        const plain = this.decryptRespBytes(raw, signed.reqNonce, respCheck.respNonce, params.op);
+        const text = utf8Decode(plain);
         let env: Envelope;
         try {
           env = parseEnvelope(text);
@@ -355,15 +436,14 @@ export class SignedHttpClient {
     cancelMsg: string;
   }): Promise<Record<string, unknown>> {
     const bodyText = params.bodyObj !== undefined ? JSON.stringify(params.bodyObj) : undefined;
-    const contentSha = bodyText !== undefined ? sha256BytesHex(bodyText) : EMPTY_SHA256_HEX;
+    const plainBody = bodyText !== undefined ? utf8Encode(bodyText) : undefined;
     const extraHeaders: Record<string, string> =
       bodyText !== undefined ? { "Content-Type": "application/json" } : {};
     return this.runFetchWithRetry<Record<string, unknown>>({
       method: params.method,
       urlStr: params.urlStr,
-      contentSha256Hex: contentSha,
+      plainBody,
       extraHeaders,
-      body: bodyText,
       timeoutMs: params.timeoutMs,
       parentSignal: params.parentSignal,
       op: params.op,
@@ -372,7 +452,6 @@ export class SignedHttpClient {
       precheckAbort: true,
       onResponse: async ({ resp, signed, attempt }) => {
         const raw = new Uint8Array(await resp.arrayBuffer());
-        const text = utf8Decode(raw);
         const respCheck = this.checkSignedResponse(
           resp.status,
           params.method,
@@ -387,6 +466,8 @@ export class SignedHttpClient {
         if (respCheck.retrySkew) {
           return { retry: true };
         }
+        const plain = this.decryptRespBytes(raw, signed.reqNonce, respCheck.respNonce, params.op);
+        const text = utf8Decode(plain);
         if (!resp.ok) {
           throw parseHttpFileError(resp.status, text, params.op);
         }
@@ -418,7 +499,6 @@ export class SignedHttpClient {
     return this.fetchSignedEnvelope({
       method: "POST",
       urlStr: `${this.getHttpBase()}/v1/rpc`,
-      contentSha256Hex: sha256BytesHex(bodyText),
       extraHeaders: { "Content-Type": "application/json" },
       body: bodyText,
       timeoutMs,
@@ -439,7 +519,6 @@ export class SignedHttpClient {
     return this.fetchSignedEnvelope({
       method: "GET",
       urlStr,
-      contentSha256Hex: EMPTY_SHA256_HEX,
       timeoutMs: this.timeoutMs,
       parentSignal,
       op: "exec.log",
@@ -559,7 +638,7 @@ export class SignedHttpClient {
             "file.put",
           );
         }
-        const segSha = await sha256BufferHex(segBytes);
+        const plainSegSha = this.encrypt ? "" : await sha256BufferHex(segBytes);
         const segUrl = `${this.getHttpBase()}/v1/file/upload/${encodeURIComponent(uploadId)}?offset=${offset}`;
 
         let segDone = false;
@@ -576,7 +655,10 @@ export class SignedHttpClient {
             let status = 0;
             let bodyText = "";
             for (let skewAttempt = 0; skewAttempt < 2; skewAttempt += 1) {
-              const signed = this.signRequestHeaders("PUT", segUrl, segSha);
+              const reqNonce = genNonceHex();
+              const wireSeg = this.encrypt ? this.encryptReqBytes(segBytes, reqNonce) : segBytes;
+              const segSha = this.encrypt ? await sha256BufferHex(wireSeg) : plainSegSha;
+              const signed = this.signRequestHeaders("PUT", segUrl, segSha, reqNonce);
               const headers: Record<string, string> = {
                 ...signed.headers,
               };
@@ -584,7 +666,7 @@ export class SignedHttpClient {
                 typeof XMLHttpRequest !== "undefined"
                   ? await this.putSegXhr(
                       segUrl,
-                      segBytes,
+                      wireSeg,
                       offset,
                       baseOffset,
                       total,
@@ -595,7 +677,7 @@ export class SignedHttpClient {
                     )
                   : await this.putSegFetch(
                       segUrl,
-                      segBytes,
+                      wireSeg,
                       offset,
                       baseOffset,
                       total,
@@ -618,8 +700,14 @@ export class SignedHttpClient {
               if (respCheck.retrySkew) {
                 continue;
               }
+              const plainResp = this.decryptRespBytes(
+                res.bodyBytes,
+                signed.reqNonce,
+                respCheck.respNonce,
+                "file.put",
+              );
               status = res.status;
-              bodyText = res.bodyText;
+              bodyText = utf8Decode(plainResp);
               break;
             }
 
@@ -833,7 +921,7 @@ export class SignedHttpClient {
             : utf8Encode(typeof xhr.response === "string" ? xhr.response : "");
         resolve({
           status: xhr.status,
-          bodyText: utf8Decode(raw),
+          bodyBytes: raw,
           bodySha256: sha256BytesHex(raw),
           getHeader: (name: string) => xhr.getResponseHeader(name),
         });
@@ -915,7 +1003,7 @@ export class SignedHttpClient {
       const raw = new Uint8Array(await resp.arrayBuffer());
       return {
         status: resp.status,
-        bodyText: utf8Decode(raw),
+        bodyBytes: raw,
         bodySha256: sha256BytesHex(raw),
         getHeader: (name: string) => resp.headers.get(name),
       };
@@ -944,59 +1032,66 @@ export class SignedHttpClient {
     totalForProgress?: number;
     startTs: number;
     hasher: Sha256;
+    decryptStream?: ChaCha20Stream;
     onProgress?: (ev: FileProgressEvent) => void;
   }): Promise<number> {
     let received = 0;
-    const { resp, controller, isTimedOut, armIdleTimer, sink, baseOffset, hasher } = params;
+    const { resp, controller, isTimedOut, armIdleTimer, sink, baseOffset, hasher, decryptStream } = params;
 
-    if (resp.body) {
-      const reader = resp.body.getReader();
-      try {
-        while (true) {
-          if (controller.signal.aborted) {
-            await reader.cancel();
-            throw new OpsletError(
-              isTimedOut() ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
-              isTimedOut() ? "HTTP download timed out" : "download cancelled by user",
-              "file.get",
-            );
-          }
-          armIdleTimer();
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value && value.byteLength > 0) {
-            if (sink.maxBytes !== undefined && baseOffset + received + value.byteLength > sink.maxBytes) {
-              await reader.cancel().catch(() => {});
-              controller.abort();
-              throw makeDownloadSizeLimitError(baseOffset + received + value.byteLength, sink.maxBytes);
+    try {
+      if (resp.body) {
+        const reader = resp.body.getReader();
+        try {
+          while (true) {
+            if (controller.signal.aborted) {
+              await reader.cancel();
+              throw new OpsletError(
+                isTimedOut() ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
+                isTimedOut() ? "HTTP download timed out" : "download cancelled by user",
+                "file.get",
+              );
             }
-            hasher.update(value);
-            await sink.write(value);
-            received += value.byteLength;
-            const elapsed = Math.max((Date.now() - params.startTs) / 1000, 0.001);
-            params.onProgress?.({
-              phase: "transferring",
-              loaded: baseOffset + received,
-              total: params.totalForProgress,
-              speedBps: (baseOffset + received) / elapsed,
-              transport: "http",
-            });
+            armIdleTimer();
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              if (sink.maxBytes !== undefined && baseOffset + received + value.byteLength > sink.maxBytes) {
+                await reader.cancel().catch(() => {});
+                controller.abort();
+                throw makeDownloadSizeLimitError(baseOffset + received + value.byteLength, sink.maxBytes);
+              }
+              hasher.update(value);
+              const plain = decryptStream ? decryptStream.process(value) : value;
+              await sink.write(plain);
+              received += value.byteLength;
+              const elapsed = Math.max((Date.now() - params.startTs) / 1000, 0.001);
+              params.onProgress?.({
+                phase: "transferring",
+                loaded: baseOffset + received,
+                total: params.totalForProgress,
+                speedBps: (baseOffset + received) / elapsed,
+                transport: "http",
+              });
+            }
           }
+        } finally {
+          reader.releaseLock();
         }
-      } finally {
-        reader.releaseLock();
+      } else {
+        const ab = await resp.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        if (sink.maxBytes !== undefined && baseOffset + bytes.byteLength > sink.maxBytes) {
+          throw makeDownloadSizeLimitError(baseOffset + bytes.byteLength, sink.maxBytes);
+        }
+        if (bytes.byteLength > 0) {
+          hasher.update(bytes);
+          const plain = decryptStream ? decryptStream.process(bytes) : bytes;
+          await sink.write(plain);
+          received = bytes.byteLength;
+        }
       }
-    } else {
-      const ab = await resp.arrayBuffer();
-      const bytes = new Uint8Array(ab);
-      if (sink.maxBytes !== undefined && baseOffset + bytes.byteLength > sink.maxBytes) {
-        throw makeDownloadSizeLimitError(baseOffset + bytes.byteLength, sink.maxBytes);
-      }
-      if (bytes.byteLength > 0) {
-        hasher.update(bytes);
-        await sink.write(bytes);
-        received = bytes.byteLength;
-      }
+    } finally {
+      decryptStream?.wipe();
     }
 
     return received;
@@ -1024,7 +1119,6 @@ export class SignedHttpClient {
       >({
         method: "GET",
         urlStr: url,
-        contentSha256Hex: EMPTY_SHA256_HEX,
         timeoutMs: idleTimeoutMs,
         parentSignal: opts.signal,
         op: "file.get",
@@ -1034,7 +1128,6 @@ export class SignedHttpClient {
         onResponse: async ({ resp, signed, attempt, controller, isTimedOut, armTimer }) => {
           if (!resp.ok) {
             const raw = new Uint8Array(await resp.arrayBuffer());
-            const text = utf8Decode(raw);
             const respCheck = this.checkSignedResponse(
               resp.status,
               "GET",
@@ -1052,7 +1145,8 @@ export class SignedHttpClient {
             if (resp.status === 413) {
               return { retry: false, value: { fallbackToRange: true } };
             }
-            throw parseHttpFileError(resp.status, text, "file.get");
+            const plain = this.decryptRespBytes(raw, signed.reqNonce, respCheck.respNonce, "file.get");
+            throw parseHttpFileError(resp.status, utf8Decode(plain), "file.get");
           }
 
           const headerCheck = this.checkSignedResponse(
@@ -1083,6 +1177,11 @@ export class SignedHttpClient {
           }
 
           const expectedChunkSha = headerCheck.contentSha256;
+          const decryptStream = this.createRespDecryptStream(
+            signed.reqNonce,
+            headerCheck.respNonce,
+            "file.get",
+          );
 
           const hasher = new Sha256();
           const received = await this.readResponseIntoSink({
@@ -1095,6 +1194,7 @@ export class SignedHttpClient {
             totalForProgress: expectedLen,
             startTs,
             hasher,
+            decryptStream,
             onProgress: opts.onProgress,
           });
 
@@ -1202,7 +1302,6 @@ export class SignedHttpClient {
           }>({
             method: "GET",
             urlStr: url,
-            contentSha256Hex: EMPTY_SHA256_HEX,
             extraHeaders: { Range: `bytes=${offset}-${rangeEnd}` },
             timeoutMs: idleTimeoutMs,
             parentSignal: opts.signal,
@@ -1213,7 +1312,6 @@ export class SignedHttpClient {
             onResponse: async ({ resp, signed, attempt, controller, isTimedOut, armTimer }) => {
               if (!resp.ok) {
                 const raw = new Uint8Array(await resp.arrayBuffer());
-                const text = utf8Decode(raw);
                 const respCheck = this.checkSignedResponse(
                   resp.status,
                   "GET",
@@ -1228,7 +1326,13 @@ export class SignedHttpClient {
                 if (respCheck.retrySkew) {
                   return { retry: true };
                 }
-                throw parseHttpFileError(resp.status, text, "file.get");
+                const plain = this.decryptRespBytes(
+                  raw,
+                  signed.reqNonce,
+                  respCheck.respNonce,
+                  "file.get",
+                );
+                throw parseHttpFileError(resp.status, utf8Decode(plain), "file.get");
               }
 
               if (resp.status !== 206) {
@@ -1306,6 +1410,11 @@ export class SignedHttpClient {
               }
 
               const expectedChunkSha = headerCheck.contentSha256;
+              const decryptStream = this.createRespDecryptStream(
+                signed.reqNonce,
+                headerCheck.respNonce,
+                "file.get",
+              );
 
               const chunkHasher = new Sha256();
               const chunkReceived = await this.readResponseIntoSink({
@@ -1318,6 +1427,7 @@ export class SignedHttpClient {
                 totalForProgress: cr.total,
                 startTs,
                 hasher: chunkHasher,
+                decryptStream,
                 onProgress: opts.onProgress,
               });
 

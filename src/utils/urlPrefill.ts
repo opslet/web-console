@@ -16,6 +16,7 @@ const MAX_SECRET_LEN = 4096;
 export type AddNodeHashErrorCode =
   | "missing_endpoint"
   | "invalid_transport"
+  | "invalid_encrypt"
   | "param_too_long";
 
 export type AddNodeHashResult =
@@ -70,9 +71,28 @@ export function parseAddNodeHash(rawHash: string): AddNodeHashResult {
     return { status: "error", code: "param_too_long" };
   }
 
+  const rawEncrypt = params.get("encrypt");
+  let encryptPrefill: boolean | undefined;
+  if (rawEncrypt !== null) {
+    if (rawEncrypt.length > 16) {
+      return { status: "error", code: "invalid_encrypt" };
+    }
+    const trimmed = rawEncrypt.trim().toLowerCase();
+    if (trimmed.length > 0) {
+      if (trimmed === "1" || trimmed === "true") {
+        encryptPrefill = true;
+      } else if (trimmed === "0" || trimmed === "false") {
+        encryptPrefill = false;
+      } else {
+        return { status: "error", code: "invalid_encrypt" };
+      }
+    }
+  }
+
   const prefill: NodeFormPrefill = {
     preferTransport,
     endpoint,
+    ...(encryptPrefill !== undefined ? { encrypt: encryptPrefill } : {}),
     ...(name ? { name } : {}),
     ...(group ? { group } : {}),
     ...(token ? { token } : {}),
