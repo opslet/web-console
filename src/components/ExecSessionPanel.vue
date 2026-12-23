@@ -20,7 +20,7 @@ import {
   useNodeStore,
 } from "../stores/nodeStore.ts";
 import type { CommandSnippet } from "../stores/snippetStore.ts";
-import { copyToClipboard, showToast } from "../stores/uiStore.ts";
+import { copyToClipboard, showToast, useUiStore } from "../stores/uiStore.ts";
 import { parseAnsiText, stripAnsi } from "../utils/ansi.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
 import { formatTime } from "../utils/format.ts";
@@ -28,6 +28,7 @@ import BatchExecPanel from "./BatchExecPanel.vue";
 import SnippetBar from "./SnippetBar.vue";
 
 const { t } = useI18n();
+const { guideOpen } = useUiStore();
 const {
   nodes,
   runtimes,
@@ -73,21 +74,42 @@ watch(
   },
 );
 
+let pendingScrollToBottom = false;
+let lastNearBottom = true;
+
+function isElementVisible(el: HTMLElement): boolean {
+  return el.clientHeight > 0 || el.scrollHeight > 0;
+}
+
 function isNearBottom(el: HTMLElement, threshold = 64): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
 }
 
+function handleFeedScroll(): void {
+  const el = feedEl.value;
+  if (!el || !isElementVisible(el)) return;
+  lastNearBottom = isNearBottom(el);
+}
+
 function scrollFeedToBottom(): void {
   void nextTick(() => {
-    if (feedEl.value) {
-      feedEl.value.scrollTop = feedEl.value.scrollHeight;
+    const el = feedEl.value;
+    if (!el) return;
+    if (!isElementVisible(el)) {
+      pendingScrollToBottom = true;
+      return;
     }
+    el.scrollTop = el.scrollHeight;
+    lastNearBottom = true;
   });
 }
 
 watch(
   () => selectedRuntime.value?.execRecords.length,
-  () => scrollFeedToBottom(),
+  () => {
+    lastNearBottom = true;
+    scrollFeedToBottom();
+  },
 );
 
 watch(
@@ -100,11 +122,33 @@ watch(
   (val) => {
     if (!val) return;
     const el = feedEl.value;
-    if (!el || isNearBottom(el)) {
+    if (!el) {
+      scrollFeedToBottom();
+      return;
+    }
+    if (!isElementVisible(el)) {
+      if (lastNearBottom) {
+        pendingScrollToBottom = true;
+      }
+      return;
+    }
+    lastNearBottom = isNearBottom(el);
+    if (lastNearBottom) {
       scrollFeedToBottom();
     }
   },
   { flush: "pre" },
+);
+
+watch(
+  guideOpen,
+  (open) => {
+    if (!open && pendingScrollToBottom) {
+      pendingScrollToBottom = false;
+      scrollFeedToBottom();
+    }
+  },
+  { flush: "post" },
 );
 
 // Lightweight cleanup of stdinDrafts for the active node's finished tasks
@@ -422,7 +466,7 @@ function handleJumpSingle(nodeId: string): void {
       </div>
 
       <!-- Output Stream Feed -->
-      <div ref="feedEl" class="term-feed">
+      <div ref="feedEl" class="term-feed" @scroll.passive="handleFeedScroll">
         <div
           v-if="selectedRuntime.execRecords.length === 0"
           class="card empty-state"

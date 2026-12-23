@@ -41,6 +41,7 @@ export const en = {
   "app.tabFiles": "Files",
   "app.tabOverview": "Overview",
   "app.batchBadge": "Batch {count}",
+  "app.guideTitle": "Setup guide",
   "app.switchToLight": "Light theme",
   "app.switchToDark": "Dark theme",
   "app.switchLangTitle": "切换到中文",
@@ -51,6 +52,7 @@ export const en = {
 
   // Empty State Guide
   "guide.title": "Connect Your First Node",
+  "guide.titleAdd": "Add a Node",
   "guide.subtitle": "Serverless browser console supporting MQTT cross-network management (behind NAT, no public IP needed) and direct HTTP/WS connections. Credentials stay in memory by default.",
   "guide.addMqtt": "+ Add MQTT Node",
   "guide.addDirect": "+ Add Direct Node",

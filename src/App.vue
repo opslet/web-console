@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> -->
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import ConfirmModal from "./components/ConfirmModal.vue";
 import EmptyStateGuide from "./components/EmptyStateGuide.vue";
 import ExecSessionPanel from "./components/ExecSessionPanel.vue";
@@ -21,10 +21,13 @@ import {
   useNodeStore,
 } from "./stores/nodeStore.ts";
 import {
+  closeGuide,
   closeNodeFormModal,
   closeNodeIoModal,
   openAddNodeModal,
+  pushEscapeHandler,
   showToast,
+  toggleGuide,
   toggleSidebar,
   useUiStore,
 } from "./stores/uiStore.ts";
@@ -33,10 +36,64 @@ import { clearUrlHash, parseAddNodeHash } from "./utils/urlPrefill.ts";
 type ActiveTab = "exec" | "files" | "overview";
 
 const { t, toggleLocale } = useI18n();
-const { nodes, selectedNode, selectedRuntime, checkedNodeIds } = useNodeStore();
-const { sidebarCollapsed, nodeFormModalState, nodeIoModalState } = useUiStore();
+const { nodes, selectedNodeId, selectedNode, selectedRuntime, checkedNodeIds } = useNodeStore();
+const { sidebarCollapsed, guideOpen, nodeFormModalState, nodeIoModalState } = useUiStore();
 const activeTab = ref<ActiveTab>("exec");
 const theme = ref<"dark" | "light">("dark");
+const workspaceBodyEl = ref<HTMLElement | null>(null);
+let savedWorkspaceScrollTop = 0;
+let releaseGuideEscape: (() => void) | null = null;
+
+const isEmptyAutoGuide = computed(
+  () => !selectedNode.value && activeTab.value !== "overview" && nodes.value.length === 0,
+);
+const isGuideVisible = computed(() => guideOpen.value || isEmptyAutoGuide.value);
+
+function handleWorkspaceScroll(): void {
+  const el = workspaceBodyEl.value;
+  if (!el || isGuideVisible.value) return;
+  savedWorkspaceScrollTop = el.scrollTop;
+}
+
+function switchTab(tab: ActiveTab): void {
+  const tabChanged = activeTab.value !== tab;
+  activeTab.value = tab;
+  if (tabChanged) {
+    savedWorkspaceScrollTop = 0;
+  }
+  closeGuide();
+}
+
+function handleToggleGuide(): void {
+  if (isEmptyAutoGuide.value) return;
+  toggleGuide();
+}
+
+watch(selectedNodeId, () => {
+  savedWorkspaceScrollTop = 0;
+  closeGuide();
+});
+
+watch(guideOpen, (open) => {
+  if (open) {
+    if (!releaseGuideEscape) {
+      releaseGuideEscape = pushEscapeHandler(() => {
+        closeGuide();
+      });
+    }
+  } else if (releaseGuideEscape) {
+    releaseGuideEscape();
+    releaseGuideEscape = null;
+  }
+});
+
+watch(isGuideVisible, (visible) => {
+  void nextTick(() => {
+    const el = workspaceBodyEl.value;
+    if (!el) return;
+    el.scrollTop = visible ? 0 : savedWorkspaceScrollTop;
+  });
+});
 
 function applyTheme(next: "dark" | "light"): void {
   theme.value = next;
@@ -100,6 +157,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (releaseGuideEscape) {
+    releaseGuideEscape();
+    releaseGuideEscape = null;
+  }
   if (typeof window !== "undefined") {
     window.removeEventListener("beforeunload", handleBeforeUnload);
     window.removeEventListener("hashchange", handleUrlHashPrefill);
@@ -161,8 +222,8 @@ async function handleToggleConnect(): Promise<void> {
         <div class="header-tabs">
           <button
             class="tab-btn"
-            :class="{ active: activeTab === 'exec' }"
-            @click="activeTab = 'exec'"
+            :class="{ active: !isGuideVisible && activeTab === 'exec' }"
+            @click="switchTab('exec')"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="4 17 10 11 4 5" />
@@ -176,8 +237,8 @@ async function handleToggleConnect(): Promise<void> {
 
           <button
             class="tab-btn"
-            :class="{ active: activeTab === 'files' }"
-            @click="activeTab = 'files'"
+            :class="{ active: !isGuideVisible && activeTab === 'files' }"
+            @click="switchTab('files')"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -189,8 +250,8 @@ async function handleToggleConnect(): Promise<void> {
 
           <button
             class="tab-btn"
-            :class="{ active: activeTab === 'overview' }"
-            @click="activeTab = 'overview'"
+            :class="{ active: !isGuideVisible && activeTab === 'overview' }"
+            @click="switchTab('overview')"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="3" y="3" width="7" height="7" />
@@ -214,6 +275,23 @@ async function handleToggleConnect(): Promise<void> {
                   ? t("common.cancelConnect")
                   : t("common.connect")
             }}
+          </button>
+
+          <button
+            class="btn btn-sm btn-icon"
+            :class="{ active: isGuideVisible }"
+            type="button"
+            :title="t('app.guideTitle')"
+            :aria-label="t('app.guideTitle')"
+            :aria-pressed="isGuideVisible"
+            :aria-disabled="isEmptyAutoGuide || undefined"
+            @click="handleToggleGuide"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
           </button>
 
           <button
@@ -274,31 +352,38 @@ async function handleToggleConnect(): Promise<void> {
         </div>
       </header>
 
-      <section class="workspace-body">
+      <section ref="workspaceBodyEl" class="workspace-body" @scroll.passive="handleWorkspaceScroll">
         <div
-          v-if="selectedRuntime && selectedRuntime.error && selectedRuntime.status !== 'connected'"
+          v-if="!isGuideVisible && selectedRuntime && selectedRuntime.error && selectedRuntime.status !== 'connected'"
           class="error-banner"
         >
           {{ t("app.connError", { error: selectedRuntime.error }) }}
         </div>
 
-        <template v-if="!selectedNode && activeTab !== 'overview'">
-          <EmptyStateGuide v-if="nodes.length === 0" />
-          <div v-else class="card empty-state">
-            <div style="font-size: 16px; font-weight: 700; color: var(--text-primary)">
-              {{ t("app.selectNodeTitle") }}
-            </div>
-            <div>{{ t("app.selectNodeHint") }}</div>
-          </div>
-        </template>
+        <EmptyStateGuide v-if="isGuideVisible" />
 
-        <template v-else>
+        <div
+          v-else-if="!selectedNode && activeTab !== 'overview'"
+          class="card empty-state"
+        >
+          <div style="font-size: 16px; font-weight: 700; color: var(--text-primary)">
+            {{ t("app.selectNodeTitle") }}
+          </div>
+          <div>{{ t("app.selectNodeHint") }}</div>
+        </div>
+
+        <div
+          v-if="selectedNode || activeTab === 'overview'"
+          v-show="!isGuideVisible"
+          class="workspace-keepalive"
+          :class="{ fill: activeTab === 'exec' }"
+        >
           <KeepAlive>
             <ExecSessionPanel v-if="activeTab === 'exec'" />
             <FileTransferPanel v-else-if="activeTab === 'files'" />
             <NodeOverview v-else />
           </KeepAlive>
-        </template>
+        </div>
       </section>
     </main>
 

@@ -66,6 +66,7 @@ const toasts = ref<ToastItem[]>([]);
 const confirmState = ref<ConfirmState | null>(null);
 const tokenPromptState = ref<TokenPromptState | null>(null);
 const sidebarCollapsed = ref(false);
+const guideOpen = ref(false);
 const nodeFormModalState = ref<NodeFormModalState>({
   open: false,
   editingNode: null,
@@ -199,6 +200,14 @@ export function toggleSidebar(): void {
   sidebarCollapsed.value = !sidebarCollapsed.value;
 }
 
+export function toggleGuide(): void {
+  guideOpen.value = !guideOpen.value;
+}
+
+export function closeGuide(): void {
+  guideOpen.value = false;
+}
+
 export function openAddNodeModal(opts?: {
   defaultGroup?: string;
   prefill?: NodeFormPrefill;
@@ -273,6 +282,7 @@ export function useUiStore() {
     confirmState,
     tokenPromptState,
     sidebarCollapsed,
+    guideOpen,
     nodeFormModalState,
     nodeIoModalState,
   };

@@ -28,6 +28,7 @@ const quickPrefix = ref<string>(generateShortId("opslet", 3));
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "../i18n/index.ts";
+import { useNodeStore } from "../stores/nodeStore.ts";
 import {
   copyToClipboard,
   openAddNodeModal,
@@ -40,6 +41,7 @@ const INSTALL_SH_URL = "https://github.com/opslet/opslet/releases/latest/downloa
 const INSTALL_PS1_URL = "https://github.com/opslet/opslet/releases/latest/download/install.ps1";
 
 const { t } = useI18n();
+const { nodes } = useNodeStore();
 
 const isHttpsPage =
   typeof window !== "undefined" && window.location?.protocol === "https:";
@@ -96,7 +98,9 @@ function openQuickMqttPrefill(): void {
 <template>
   <div class="guide-shell">
     <div class="card guide-hero">
-      <div class="guide-hero-title">{{ t("guide.title") }}</div>
+      <div class="guide-hero-title">
+        {{ nodes.length > 0 ? t("guide.titleAdd") : t("guide.title") }}
+      </div>
       <div class="guide-hero-sub">{{ t("guide.subtitle") }}</div>
       <div class="guide-actions">
         <button

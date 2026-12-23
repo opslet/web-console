@@ -43,6 +43,7 @@ export const zhCN: Record<MessageKey, string> = {
   "app.tabFiles": "文件",
   "app.tabOverview": "概览",
   "app.batchBadge": "批量 {count}",
+  "app.guideTitle": "接入引导",
   "app.switchToLight": "切换浅色主题",
   "app.switchToDark": "切换深色主题",
   "app.switchLangTitle": "Switch to English",
@@ -53,6 +54,7 @@ export const zhCN: Record<MessageKey, string> = {
 
   // Empty State Guide
   "guide.title": "开始纳管你的节点",
+  "guide.titleAdd": "接入新节点",
   "guide.subtitle": "纯浏览器无后端控制台，支持 MQTT 跨网纳管（双端 NAT 后免公网 IP）与 HTTP/WS 直连；凭证默认仅存于内存。",
   "guide.addMqtt": "+ 添加 MQTT 节点",
   "guide.addDirect": "+ 添加直连节点",

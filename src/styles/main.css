@@ -353,6 +353,17 @@ button {
   gap: 14px;
 }
 
+.workspace-keepalive {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.workspace-keepalive.fill {
+  flex: 1;
+  min-height: 0;
+}
+
 /* Buttons & Inputs */
 .btn {
   display: inline-flex;
@@ -371,6 +382,17 @@ button {
 
 .btn:hover:not(:disabled) {
   border-color: var(--border-strong);
+}
+
+.btn.active,
+.btn.active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn[aria-disabled="true"] {
+  cursor: default;
 }
 
 .btn:disabled {

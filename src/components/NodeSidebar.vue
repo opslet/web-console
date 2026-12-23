@@ -19,6 +19,7 @@ import {
   useNodeStore,
 } from "../stores/nodeStore.ts";
 import {
+  closeGuide,
   openAddNodeModal,
   openCloneNodeModal,
   openEditNodeModal,
@@ -105,6 +106,12 @@ function checkOnlineNodes(): void {
     .filter((n) => runtimes[n.id]?.status === "connected")
     .map((n) => n.id);
   setCheckedNodes(onlineIds);
+}
+
+function handleSelectNode(id: string): void {
+  selectNode(id);
+  // Explicitly close the guide so clicking the already-selected node also dismisses it.
+  closeGuide();
 }
 
 function openAddModal(): void {
@@ -281,7 +288,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
         :key="node.id"
         class="node-card"
         :class="{ selected: selectedNodeId === node.id }"
-        @click="selectNode(node.id)"
+        @click="handleSelectNode(node.id)"
       >
         <div class="node-card-top">
           <input
