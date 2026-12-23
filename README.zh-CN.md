@@ -38,7 +38,8 @@
        --id demo-node \
        --mqtt mqtts://broker.emqx.io:8883 \
        --mqtt-prefix "$PREFIX" \
-     && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+       --encrypt \
+     && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
    ```
 
    **OpenWrt**（需固件支持 HTTPS，即 `libustream` + `ca-bundle`；极简固件请使用 `--archive` 离线安装）
@@ -50,7 +51,8 @@
        --id demo-node \
        --mqtt mqtts://broker.emqx.io:8883 \
        --mqtt-prefix "$PREFIX" \
-     && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+       --encrypt \
+     && printf '\nWeb 控制台预填链接：\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
    ```
 
    **Windows**（管理员权限 PowerShell）
@@ -59,25 +61,26 @@
    $env:OPSLET_NODE_ID = 'demo-node'
    $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
    $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+   $env:OPSLET_ENCRYPT = 'true'
    irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
    Write-Host "`nWeb 控制台预填链接："
-   Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
+   Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&encrypt=1&name=demo-node"
    ```
 
-2. 在浏览器中打开第 1 步输出的预填链接，页面会自动弹出「添加节点」表单并预填好 MQTT Broker、`node_id`、Topic 前缀与节点名称。粘贴第 1 步输出的随机 **Token**，点击 **保存** 并连接。
-3. 连接成功后，即可使用 **命令终端**、**文件传输** 与 **节点概览** 面板。体验结束后可通过安装脚本的卸载清理或配置更新模式移除试玩节点，或切换至自建 Mosquitto / EMQX（各平台命令见 `opslet` 仓库 README）。
+2. 在浏览器中打开第 1 步输出的预填链接，页面会自动弹出「添加节点」表单并预填好 MQTT Broker、`node_id`、Topic 前缀、载荷加密开关与节点名称。粘贴第 1 步输出的随机 **Token**，点击 **保存** 并连接。
+3. 连接成功后，即可使用 **命令终端**、**文件传输** 与 **节点概览** 面板。体验结束后可通过安装脚本的卸载清理或配置更新模式移除试玩节点，或切换至自建 Mosquitto / EMQX（各平台命令见 `opslet` 仓库 README；切换 Broker 时会保留 `encrypt = true`，如需关闭请追加 `--no-encrypt` / `-NoEncrypt`）。
 
 > **关于公共 MQTT Broker 的安全说明**
 >
-> - **链路与防伪造**：默认使用 `mqtts://`（8883）与 `wss://`（8084）加密传输，并强制启用全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
-> - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 运营方仍可见消息载荷。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
+> - **链路、认证与载荷加密**：默认使用 `mqtts://`（8883）与 `wss://`（8084）传输加密，内置全协议 AK/SK（`HMAC-SHA256`）双向认证与防重放，并默认开启可选端到端载荷加密（`--encrypt`，RFC 8439 `ChaCha20-Poly1305`，隐藏命令、输出、文件载荷与 MQTT `status`/LWT 内容）；配合随机 `--mqtt-prefix` 及 `client_id` 前缀隔离，共享 Broker 上的其他用户无法撞车或注入命令。
+> - **适用边界**：`broker.emqx.io` 为公开共享测试服务且无 ACL 隔离，Broker 端仍可见连接来源、Topic（含前缀与 `node_id`）、消息时序与包大小等传输元数据。**仅限快速体验，切勿用于生产环境或传输敏感数据**；生产使用请切换为自建 Mosquitto / EMQX 或私有云 MQTT。
 
 ### URL Hash 节点预填（`#add`）
 
 在线托管版与离线单文件 `opslet-console.html` 均支持通过 URL Hash 预填「添加节点」表单（便于安装脚本输出、内部平台跳转或书签直达）：
 
 ```text
-https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=opslet-demo-1234abcd&name=demo-node
+https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=opslet-demo-1234abcd&encrypt=1&name=demo-node
 ```
 
 | 参数 | 必填 | 说明 |

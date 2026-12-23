@@ -52,6 +52,7 @@ const installCommand = computed(() => {
       `$env:OPSLET_NODE_ID = '${quickNodeId.value}'`,
       `$env:OPSLET_MQTT = '${PUBLIC_MQTT_BROKER_TCP}'`,
       `$env:OPSLET_MQTT_PREFIX = '${quickPrefix.value}'`,
+      `$env:OPSLET_ENCRYPT = 'true'`,
       `irm ${INSTALL_PS1_URL} | iex`,
     ].join("\n");
   }
@@ -61,7 +62,8 @@ const installCommand = computed(() => {
       `  | sh -s -- \\`,
       `    --id ${quickNodeId.value} \\`,
       `    --mqtt ${PUBLIC_MQTT_BROKER_TCP} \\`,
-      `    --mqtt-prefix ${quickPrefix.value}`,
+      `    --mqtt-prefix ${quickPrefix.value} \\`,
+      `    --encrypt`,
     ].join("\n");
   }
   return [
@@ -69,7 +71,8 @@ const installCommand = computed(() => {
     `  | sudo sh -s -- \\`,
     `    --id ${quickNodeId.value} \\`,
     `    --mqtt ${PUBLIC_MQTT_BROKER_TCP} \\`,
-    `    --mqtt-prefix ${quickPrefix.value}`,
+    `    --mqtt-prefix ${quickPrefix.value} \\`,
+    `    --encrypt`,
   ].join("\n");
 });
 
@@ -90,6 +93,7 @@ function openQuickMqttPrefill(): void {
       endpoint: PUBLIC_MQTT_BROKER_WSS,
       mqttNodeId: quickNodeId.value,
       mqttPrefix: quickPrefix.value,
+      encrypt: true,
     },
   });
 }

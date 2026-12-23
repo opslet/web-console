@@ -38,7 +38,8 @@ To test the hosted console across double NAT without deploying a server or confi
        --id demo-node \
        --mqtt mqtts://broker.emqx.io:8883 \
        --mqtt-prefix "$PREFIX" \
-     && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+       --encrypt \
+     && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
    ```
 
    **OpenWrt** (requires HTTPS support in firmware, i.e., `libustream` + `ca-bundle`; for minimal firmware, install offline with `--archive`)
@@ -50,7 +51,8 @@ To test the hosted console across double NAT without deploying a server or confi
        --id demo-node \
        --mqtt mqtts://broker.emqx.io:8883 \
        --mqtt-prefix "$PREFIX" \
-     && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&name=demo-node\n' "$PREFIX"
+       --encrypt \
+     && printf '\nWeb Console prefill link:\nhttps://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=%s&encrypt=1&name=demo-node\n' "$PREFIX"
    ```
 
    **Windows** (elevated PowerShell)
@@ -59,25 +61,26 @@ To test the hosted console across double NAT without deploying a server or confi
    $env:OPSLET_NODE_ID = 'demo-node'
    $env:OPSLET_MQTT = 'mqtts://broker.emqx.io:8883'
    $env:OPSLET_MQTT_PREFIX = "opslet-demo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+   $env:OPSLET_ENCRYPT = 'true'
    irm https://github.com/opslet/opslet/releases/latest/download/install.ps1 | iex
    Write-Host "`nWeb Console prefill link:"
-   Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&name=demo-node"
+   Write-Host "https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=${env:OPSLET_MQTT_PREFIX}&encrypt=1&name=demo-node"
    ```
 
-2. Open the prefilled link from step 1 in your browser. The "Add Node" dialog opens with the MQTT broker, `node_id`, topic prefix, and node name prefilled. Paste the random **Token** printed in step 1, click **Save**, and connect.
-3. Once connected, use the **Command Terminal**, **File Transfer**, and **Node Overview** panels. To clean up or switch to a self-hosted Mosquitto / EMQX broker later, re-run the installer in uninstall/purge or config-update mode (see the `opslet` README for platform commands).
+2. Open the prefilled link from step 1 in your browser. The "Add Node" dialog opens with the MQTT broker, `node_id`, topic prefix, payload encryption toggle, and node name prefilled. Paste the random **Token** printed in step 1, click **Save**, and connect.
+3. Once connected, use the **Command Terminal**, **File Transfer**, and **Node Overview** panels. To clean up or switch to a self-hosted Mosquitto / EMQX broker later, re-run the installer in uninstall/purge or config-update mode (see the `opslet` README for platform commands; switching brokers preserves `encrypt = true`—append `--no-encrypt` / `-NoEncrypt` to disable it).
 
 > **Public MQTT broker notice**
 >
-> - **Transport & anti-spoofing**: Uses `mqtts://` (8883) and `wss://` (8084) encryption with mandatory cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection. Together with a random `--mqtt-prefix` and `client_id` prefix isolation, other users on the shared broker cannot collide with or inject commands into your node.
-> - **Scope**: `broker.emqx.io` is a shared public test broker without ACL isolation and its operator can still observe payloads. **For quick evaluation only — do not use for production workloads or sensitive data.** Switch to a self-hosted Mosquitto / EMQX or private MQTT broker for production.
+> - **Transport, auth & payload encryption**: Uses `mqtts://` (8883) and `wss://` (8084) encryption, built-in cross-protocol AK/SK (`HMAC-SHA256`) mutual authentication and anti-replay protection, and optional end-to-end payload encryption (`--encrypt`, RFC 8439 `ChaCha20-Poly1305` hiding commands, output, file payloads, and MQTT `status`/LWT). Together with a random `--mqtt-prefix` and `client_id` prefix isolation, other users on the shared broker cannot collide with or inject commands into your node.
+> - **Scope**: `broker.emqx.io` is a shared public test broker without ACL isolation, and the broker can still observe transport metadata (source address, topic prefix/`node_id`, message timing, and packet sizes). **For quick evaluation only — do not use for production workloads or sensitive data.** Switch to a self-hosted Mosquitto / EMQX or private MQTT broker for production.
 
 ### URL Hash Prefill (`#add`)
 
 Both the hosted page and the offline `opslet-console.html` file support opening the "Add Node" form prefilled via URL hash (useful for installer output, internal portals, or bookmarks):
 
 ```text
-https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=opslet-demo-1234abcd&name=demo-node
+https://opslet.github.io/web-console/#add?transport=mqtt&endpoint=wss://broker.emqx.io:8084/mqtt&node=demo-node&prefix=opslet-demo-1234abcd&encrypt=1&name=demo-node
 ```
 
 | Parameter | Required | Description |
