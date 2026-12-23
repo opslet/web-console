@@ -277,7 +277,12 @@ export class MqttChannel {
         HANDSHAKE_TIMEOUT_MS,
       );
       timeoutTimer = setTimeout(() => {
-        finish(new OpsletError(ErrorCode.TIMEOUT, "MQTT auth handshake timed out"));
+        finish(
+          new OpsletError(
+            ErrorCode.TIMEOUT,
+            "MQTT auth handshake timed out (check node online, token, and encrypt mode)",
+          ),
+        );
       }, timeoutMs);
 
       const sendInit = (): void => {

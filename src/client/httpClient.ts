@@ -240,7 +240,11 @@ export class SignedHttpClient {
           return { retrySkew: true, contentSha256: vr.contentSha256, respNonce: vr.respNonce };
         }
       }
-      throw new OpsletError(ErrorCode.UNAUTHORIZED, "unauthorized", op);
+      throw new OpsletError(
+        ErrorCode.UNAUTHORIZED,
+        "unauthorized (check token and encrypt mode)",
+        op,
+      );
     }
     if (!vr.ok) {
       throw new OpsletError(ErrorCode.UNAUTHORIZED, "invalid HTTP response signature", op);
@@ -358,7 +362,11 @@ export class SignedHttpClient {
       }
     }
 
-    throw new OpsletError(ErrorCode.UNAUTHORIZED, "unauthorized", params.op);
+    throw new OpsletError(
+      ErrorCode.UNAUTHORIZED,
+      "unauthorized (check token and encrypt mode)",
+      params.op,
+    );
   }
 
   private async fetchSignedEnvelope(params: {
@@ -407,7 +415,11 @@ export class SignedHttpClient {
           env = parseEnvelope(text);
         } catch {
           if (resp.status === 401) {
-            throw new OpsletError(ErrorCode.UNAUTHORIZED, "unauthorized", params.op);
+            throw new OpsletError(
+      ErrorCode.UNAUTHORIZED,
+      "unauthorized (check token and encrypt mode)",
+      params.op,
+    );
           }
           throw new OpsletError(
             ErrorCode.INTERNAL_ERROR,

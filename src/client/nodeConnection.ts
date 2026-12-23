@@ -574,8 +574,22 @@ export class NodeConnection {
         }, Math.min(this.timeoutMs, HANDSHAKE_TIMEOUT_MS));
         const handleRespBytes = (bytes: Uint8Array) => {
           if (settled) return;
+          if (
+            bytes.byteLength >= SEC_OVERHEAD &&
+            bytes[0] === SEC_MAGIC_0 &&
+            bytes[1] === SEC_MAGIC_1 &&
+            bytes[2] !== sec.expectedVerAlg
+          ) {
+            failHandshake(new OpsletError(ErrorCode.UNAUTHORIZED, "encryption mode mismatch"));
+            return;
+          }
           if (!sec.handleResp(this.token, "ws-dir:a2c", "ws-dir", bytes)) {
-            failHandshake(new OpsletError(ErrorCode.UNAUTHORIZED, "unauthorized"));
+            failHandshake(
+              new OpsletError(
+                ErrorCode.UNAUTHORIZED,
+                "unauthorized (check token and encrypt mode)",
+              ),
+            );
             return;
           }
           finishAuth(sec);
@@ -614,7 +628,7 @@ export class NodeConnection {
           new OpsletError(
             isAuthFail ? ErrorCode.UNAUTHORIZED : ErrorCode.INTERNAL_ERROR,
             isAuthFail
-              ? "unauthorized"
+              ? "unauthorized (check token and encrypt mode)"
               : `WebSocket closed during handshake (code=${ev.code})`,
           ),
         );
@@ -741,7 +755,7 @@ export class NodeConnection {
       const reason = this.manualClose
         ? "disconnected"
         : ev.code === 4401
-          ? "unauthorized"
+          ? "unauthorized (check token and encrypt mode)"
           : `WebSocket closed (code=${ev.code})`;
       this.failAllPending(
         reason,
