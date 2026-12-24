@@ -1,6 +1,6 @@
 {
   "name": "web-console",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Single-file multi-node Vue 3 Web Console for opslet",
   "license": "Apache-2.0",
   "author": "ZhangTianJie <ztj1993@gmail.com>",
