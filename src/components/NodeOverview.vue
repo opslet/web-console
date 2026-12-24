@@ -2,9 +2,10 @@
 <!-- Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> -->
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
 import { useI18n } from "../i18n/index.ts";
 import {
+  confirmNodeReload,
   connectAllNodes,
   connectNodeInteractive,
   countActiveTasks,
@@ -14,10 +15,11 @@ import {
   pingNode,
   refreshAllOnlineNodes,
   refreshNodeInfo,
+  reloadNode,
   selectNode,
   useNodeStore,
 } from "../stores/nodeStore.ts";
-import { showToast } from "../stores/uiStore.ts";
+import { openEditNodeModal, pushEscapeHandler, showToast } from "../stores/uiStore.ts";
 import { formatBytes, formatNodeStatus } from "../utils/format.ts";
 
 const { locale, t } = useI18n();
@@ -31,6 +33,154 @@ const busy = computed(() => {
   return id ? busyNodeIds.value.has(id) : false;
 });
 const actionMsg = ref("");
+const reloadModalOpen = ref(false);
+const reloadConfirmTimeoutSec = ref<number | string>(60);
+const reloadForce = ref(false);
+const nowTickMs = ref(Date.now());
+const isActivated = ref(true);
+let countdownTimer: ReturnType<typeof setInterval> | undefined;
+let removeReloadEscape: (() => void) | null = null;
+
+function stopCountdownTimer(): void {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = undefined;
+  }
+}
+
+function syncCountdownTimer(): void {
+  const deadline = selectedRuntime.value?.reloadConfirmDeadlineMs;
+  const now = Date.now();
+  nowTickMs.value = now;
+  if (isActivated.value && deadline && deadline > now) {
+    if (!countdownTimer) {
+      countdownTimer = setInterval(() => {
+        const cur = Date.now();
+        nowTickMs.value = cur;
+        const activeDeadline = selectedRuntime.value?.reloadConfirmDeadlineMs;
+        if (!activeDeadline || cur >= activeDeadline) {
+          stopCountdownTimer();
+        }
+      }, 1000);
+    }
+  } else {
+    stopCountdownTimer();
+  }
+}
+
+function detachReloadEscape(): void {
+  if (removeReloadEscape) {
+    removeReloadEscape();
+    removeReloadEscape = null;
+  }
+}
+
+function closeReloadModal(): void {
+  reloadModalOpen.value = false;
+}
+
+watch(
+  [isActivated, () => selectedRuntime.value?.reloadConfirmDeadlineMs],
+  () => {
+    syncCountdownTimer();
+  },
+  { immediate: true },
+);
+
+watch(reloadModalOpen, (isOpen) => {
+  detachReloadEscape();
+  if (isOpen) {
+    removeReloadEscape = pushEscapeHandler(closeReloadModal);
+  }
+});
+
+onActivated(() => {
+  isActivated.value = true;
+});
+
+onDeactivated(() => {
+  isActivated.value = false;
+  closeReloadModal();
+  detachReloadEscape();
+  stopCountdownTimer();
+});
+
+onBeforeUnmount(() => {
+  isActivated.value = false;
+  detachReloadEscape();
+  stopCountdownTimer();
+});
+
+const pendingRollbackSec = computed(() => {
+  const deadline = selectedRuntime.value?.reloadConfirmDeadlineMs;
+  if (!deadline || deadline <= nowTickMs.value) return 0;
+  return Math.ceil((deadline - nowTickMs.value) / 1000);
+});
+
+function openReloadModal(): void {
+  reloadConfirmTimeoutSec.value = 60;
+  reloadForce.value = false;
+  reloadModalOpen.value = true;
+}
+
+async function handleReloadSubmit(): Promise<void> {
+  const targetId = selectedNode.value?.id;
+  if (!targetId) return;
+  const raw = reloadConfirmTimeoutSec.value;
+  const sec =
+    typeof raw === "number" ? raw : raw.trim() === "" ? Number.NaN : Number(raw.trim());
+  if (!Number.isInteger(sec) || sec < 0 || sec > 3600) {
+    showToast(t("overview.reloadTimeoutInvalid"), "error");
+    return;
+  }
+  closeReloadModal();
+  setNodeBusy(targetId, true);
+  actionMsg.value = "";
+  try {
+    const res = await reloadNode(targetId, {
+      force: reloadForce.value,
+      confirmTimeoutSec: sec,
+    });
+    const msg = t("overview.reloadAccepted", { path: res.config_path || "<none>" });
+    if (selectedNode.value?.id === targetId) {
+      actionMsg.value = msg;
+    }
+    showToast(msg, "success");
+  } catch (err) {
+    const msg = t("overview.reloadFailed", { msg: (err as Error).message });
+    if (selectedNode.value?.id === targetId) {
+      actionMsg.value = msg;
+    }
+    showToast(msg, "error");
+  } finally {
+    setNodeBusy(targetId, false);
+  }
+}
+
+async function handleConfirmReload(): Promise<void> {
+  const targetId = selectedNode.value?.id;
+  if (!targetId) return;
+  setNodeBusy(targetId, true);
+  actionMsg.value = "";
+  try {
+    const res = await confirmNodeReload(targetId);
+    const msg = res.confirmed
+      ? t("overview.reloadConfirmedToast", { count: res.reload_count })
+      : t("overview.reloadNoPendingToast");
+    if (selectedNode.value?.id === targetId) {
+      actionMsg.value = msg;
+    }
+    showToast(msg, "success");
+  } catch (err) {
+    const msg = t("overview.reloadConfirmFailed", { msg: (err as Error).message });
+    if (selectedNode.value?.id === targetId) {
+      actionMsg.value = msg;
+    }
+    showToast(msg, "error");
+  } finally {
+    setNodeBusy(targetId, false);
+  }
+}
 
 function setNodeBusy(nodeId: string, isBusy: boolean): void {
   const next = new Set(busyNodeIds.value);
@@ -43,6 +193,7 @@ watch(
   () => selectedNode.value?.id,
   (id) => {
     actionMsg.value = "";
+    closeReloadModal();
     if (!id) {
       overviewMode.value = "fleet";
     }
@@ -221,6 +372,51 @@ function inspectNode(nodeId: string): void {
 
     <!-- SINGLE NODE DETAIL -->
     <template v-if="overviewMode === 'single' && selectedNode && selectedRuntime">
+      <div
+        v-if="pendingRollbackSec > 0"
+        class="card"
+        style="border-color: var(--amber, #f59e0b); background: rgba(245, 158, 11, 0.08)"
+      >
+        <div
+          class="toolbar-row"
+          style="justify-content: space-between; flex-wrap: wrap; gap: 10px"
+        >
+          <span style="font-size: 13px; font-weight: 500">
+            {{ t("overview.reloadPendingBanner", { sec: pendingRollbackSec }) }}
+          </span>
+          <div class="toolbar-row" style="gap: 8px">
+            <template v-if="selectedRuntime.status === 'connected'">
+              <button
+                class="btn btn-sm btn-primary"
+                :disabled="busy"
+                @click="handleConfirmReload"
+              >
+                {{ t("overview.reloadConfirmBtn") }}
+              </button>
+              <button class="btn btn-sm" :disabled="busy" @click="handleRefresh">
+                {{ t("overview.refreshInfo") }}
+              </button>
+            </template>
+            <template v-else>
+              <button
+                class="btn btn-sm btn-primary"
+                :disabled="busy"
+                @click="handleConnect()"
+              >
+                {{ t("overview.reloadReconnectBtn") }}
+              </button>
+              <button
+                class="btn btn-sm"
+                :disabled="busy"
+                @click="openEditNodeModal(selectedNode, { reconnectOnSave: true })"
+              >
+                {{ t("overview.reloadEditReconnectBtn") }}
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-title">
           <span>{{ t("overview.nodeStatusTitle") }}</span>
@@ -243,6 +439,14 @@ function inspectNode(nodeId: string): void {
               @click="handleRefresh"
             >
               {{ t("overview.refreshInfo") }}
+            </button>
+            <button
+              v-if="selectedRuntime.status === 'connected'"
+              class="btn btn-sm"
+              :disabled="busy"
+              @click="openReloadModal"
+            >
+              {{ t("overview.reloadConfig") }}
             </button>
             <button
               v-if="selectedRuntime.status === 'connected' || selectedRuntime.status === 'connecting'"
@@ -325,7 +529,64 @@ function inspectNode(nodeId: string): void {
               {{ t("overview.tasksAndXfers", { tasks: localActiveTasks, xfers: localActiveXfers }) }}
             </div>
           </div>
+          <div
+            v-if="
+              selectedRuntime.info &&
+              ((selectedRuntime.info.reload_count ?? 0) > 0 ||
+                selectedRuntime.info.reload_pending_confirm ||
+                (selectedRuntime.info.last_reload_status &&
+                  selectedRuntime.info.last_reload_status !== 'none'))
+            "
+            class="kv-item"
+          >
+            <div class="kv-label">{{ t("overview.reloadState") }}</div>
+            <div class="kv-value mono">
+              {{ selectedRuntime.info.last_reload_status ?? "ok" }}
+              (#{{ selectedRuntime.info.reload_count ?? 0 }})
+            </div>
+          </div>
         </div>
+      </div>
+
+      <div
+        v-if="reloadModalOpen"
+        class="modal-backdrop"
+        @click.self="closeReloadModal"
+      >
+        <form class="modal-box" style="max-width: 440px" @submit.prevent="handleReloadSubmit">
+          <div class="card-title" style="margin: 0">
+            <span>{{ t("overview.reloadModalTitle") }}</span>
+            <button class="btn btn-sm btn-icon" type="button" @click="closeReloadModal">×</button>
+          </div>
+          <p style="margin: 0; font-size: 13px; color: var(--text-secondary)">
+            {{ t("overview.reloadModalDesc") }}
+          </p>
+          <div class="form-grid">
+            <div>
+              <label class="field-label">{{ t("overview.reloadConfirmTimeoutLabel") }}</label>
+              <input
+                v-model.number="reloadConfirmTimeoutSec"
+                class="input"
+                type="number"
+                min="0"
+                max="3600"
+                step="1"
+              />
+            </div>
+            <label class="checkbox-label">
+              <input v-model="reloadForce" type="checkbox" />
+              <span>{{ t("overview.reloadForceLabel") }}</span>
+            </label>
+          </div>
+          <div class="modal-actions">
+            <button class="btn" type="button" @click="closeReloadModal">
+              {{ t("common.cancel") }}
+            </button>
+            <button class="btn btn-primary" type="submit" :disabled="busy">
+              {{ t("overview.reloadSubmit") }}
+            </button>
+          </div>
+        </form>
       </div>
 
       <div class="card">

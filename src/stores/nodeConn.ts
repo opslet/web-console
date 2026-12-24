@@ -2,7 +2,13 @@
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
 import { markRaw } from "vue";
-import { NodeConnection, type NodeInfo } from "../client/nodeConnection.ts";
+import {
+  type ConfirmReloadResult,
+  NodeConnection,
+  type NodeInfo,
+  type ReloadOptions,
+  type ReloadResult,
+} from "../client/nodeConnection.ts";
 import { t } from "../i18n/index.ts";
 import {
   batchTransferAborters,
@@ -68,14 +74,27 @@ export async function connectNode(id: string): Promise<NodeInfo> {
           const prevOs = rt.info?.os;
           rt.info = info;
           rt.lastSeenAt = Date.now();
+          if (info.reload_pending_confirm && (info.reload_rollback_in_sec ?? 0) > 0) {
+            rt.reloadConfirmDeadlineMs = Date.now() + (info.reload_rollback_in_sec ?? 0) * 1000;
+          } else if (info.reload_pending_confirm === false) {
+            rt.reloadConfirmDeadlineMs = undefined;
+          }
           if (!isWindowsOs(prevOs) && isWindowsOs(info.os)) {
             rt.autoTrackPwd = false;
           }
         },
-        onRttUpdate(rttMs) {
+        onRttUpdate(rttMs, activeTasks, activeXfers, uptimeSec) {
           if (connections.get(id) !== conn) return;
           rt.rttMs = rttMs;
           rt.lastSeenAt = Date.now();
+          if (rt.info) {
+            rt.info = {
+              ...rt.info,
+              active_tasks: activeTasks ?? rt.info.active_tasks,
+              active_xfers: activeXfers ?? rt.info.active_xfers,
+              uptime_sec: uptimeSec ?? rt.info.uptime_sec,
+            };
+          }
         },
       },
       15000,
@@ -236,4 +255,30 @@ export async function pingNode(id: string): Promise<void> {
   const conn = connections.get(id);
   if (!conn || conn.status !== "connected") return;
   await conn.ping();
+}
+
+export async function reloadNode(id: string, opts: ReloadOptions = {}): Promise<ReloadResult> {
+  const conn = connections.get(id);
+  const rt = ensureRuntime(id);
+  if (!conn || conn.status !== "connected") {
+    throw new Error(t("overview.notConnected"));
+  }
+  const res = await conn.reload(opts);
+  rt.reloadConfigPath = res.config_path;
+  if (res.confirm_timeout_sec > 0) {
+    rt.reloadConfirmDeadlineMs = Date.now() + res.confirm_timeout_sec * 1000;
+    disconnectNode(id);
+  }
+  return res;
+}
+
+export async function confirmNodeReload(id: string): Promise<ConfirmReloadResult> {
+  const conn = connections.get(id);
+  const rt = ensureRuntime(id);
+  if (!conn || conn.status !== "connected") {
+    throw new Error(t("overview.notConnected"));
+  }
+  const res = await conn.confirmReload();
+  rt.reloadConfirmDeadlineMs = undefined;
+  return res;
 }

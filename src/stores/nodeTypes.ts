@@ -157,6 +157,8 @@ export interface NodeRuntime {
   lastExitCode: number;
   execRecords: ExecHistoryRecord[];
   transfers: FileTransferRecord[];
+  reloadConfirmDeadlineMs?: number;
+  reloadConfigPath?: string;
 }
 
 export interface BatchNodeResult {

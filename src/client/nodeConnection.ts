@@ -37,6 +37,7 @@ import {
   type ActiveTransport,
   buildHttpBase,
   buildWsUrl,
+  type ConfirmReloadResult,
   type ConnectionStatus,
   type ExecRunOptions,
   type GetFileOptions,
@@ -44,10 +45,13 @@ import {
   type MqttConnectionOptions,
   type NodeConnectionCallbacks,
   type NodeInfo,
+  normalizeReloadOptions,
   parseNodeInfo,
   type PingResult,
   type PutFileOptions,
   type PutFileResult,
+  type ReloadOptions,
+  type ReloadResult,
   requirePositiveStreamId,
   type TransportPreference,
 } from "./types.ts";
@@ -56,6 +60,7 @@ export {
   type ActiveTransport,
   buildHttpBase,
   buildWsUrl,
+  type ConfirmReloadResult,
   type ConnectionStatus,
   type ExecResult,
   type ExecRunOptions,
@@ -63,6 +68,8 @@ export {
   type FileTransferPhase,
   type GetFileOptions,
   type GetFileResult,
+  type ReloadOptions,
+  type ReloadResult,
   MAX_BROWSER_DOWNLOAD_BYTES,
   type MqttConnectionOptions,
   type NodeConnectionCallbacks,
@@ -954,10 +961,71 @@ export class NodeConnection {
         active_tasks,
         active_xfers,
       };
-      this.callbacks.onInfoUpdate?.(this._info);
     }
     this.callbacks.onRttUpdate?.(rttMs, active_tasks, active_xfers, uptime_sec);
     return { uptime_sec, active_tasks, active_xfers, rttMs };
+  }
+
+  async reload(options: ReloadOptions = {}): Promise<ReloadResult> {
+    const norm = normalizeReloadOptions(options);
+    const data = await this.rpc(
+      "sys.reload",
+      { force: norm.force, confirm_timeout_sec: norm.confirm_timeout_sec },
+      norm.timeoutMs !== undefined ? { timeoutMs: norm.timeoutMs } : {},
+    );
+    const result: ReloadResult = {
+      ok: Boolean(data.ok),
+      reloading: Boolean(data.reloading),
+      config_path: typeof data.config_path === "string" ? data.config_path : "",
+      confirm_timeout_sec:
+        typeof data.confirm_timeout_sec === "number"
+          ? data.confirm_timeout_sec
+          : norm.confirm_timeout_sec,
+      forced: Boolean(data.forced),
+      active_tasks: typeof data.active_tasks === "number" ? data.active_tasks : 0,
+      active_xfers: typeof data.active_xfers === "number" ? data.active_xfers : 0,
+    };
+    if (result.confirm_timeout_sec > 0) {
+      // Disconnect cleanly and pause auto-reconnect/heartbeat so credential/encrypt changes don't spam 401s
+      this.disconnect();
+    }
+    return result;
+  }
+
+  async confirmReload(): Promise<ConfirmReloadResult> {
+    const data = await this.rpc("sys.reload.confirm", {});
+    const res: ConfirmReloadResult = {
+      ok: Boolean(data.ok),
+      confirmed: Boolean(data.confirmed),
+      reload_count: typeof data.reload_count === "number" ? data.reload_count : 0,
+    };
+    if (res.confirmed) {
+      if (this._info) {
+        this._info = {
+          ...this._info,
+          reload_count: res.reload_count,
+          last_reload_status: "ok",
+          reload_pending_confirm: false,
+          reload_rollback_in_sec: 0,
+        };
+        this.callbacks.onInfoUpdate?.(this._info);
+      }
+    } else {
+      try {
+        await this.fetchInfo();
+      } catch {
+        if (this._info) {
+          this._info = {
+            ...this._info,
+            reload_count: res.reload_count,
+            reload_pending_confirm: false,
+            reload_rollback_in_sec: 0,
+          };
+          this.callbacks.onInfoUpdate?.(this._info);
+        }
+      }
+    }
+    return res;
   }
 
   async spawnExec(opts: ExecRunOptions): Promise<RemoteExecHandle> {

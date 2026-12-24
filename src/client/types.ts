@@ -36,6 +36,58 @@ export interface NodeInfo {
   active_tasks: number;
   active_xfers: number;
   cwd: string;
+  reload_count?: number;
+  last_reload_status?: string;
+  reload_pending_confirm?: boolean;
+  reload_rollback_in_sec?: number;
+}
+
+export interface ReloadOptions {
+  force?: boolean;
+  confirmTimeoutSec?: number;
+  timeoutMs?: number;
+}
+
+export interface ReloadResult {
+  ok: boolean;
+  reloading: boolean;
+  config_path: string;
+  confirm_timeout_sec: number;
+  forced: boolean;
+  active_tasks: number;
+  active_xfers: number;
+}
+
+export interface ConfirmReloadResult {
+  ok: boolean;
+  confirmed: boolean;
+  reload_count: number;
+}
+
+export function normalizeReloadOptions(options: ReloadOptions = {}): {
+  force: boolean;
+  confirm_timeout_sec: number;
+  timeoutMs?: number;
+} {
+  const force = Boolean(options.force ?? false);
+  const rawTimeout = options.confirmTimeoutSec ?? 60;
+  if (
+    typeof rawTimeout !== "number" ||
+    !Number.isSafeInteger(rawTimeout) ||
+    rawTimeout < 0 ||
+    rawTimeout > 3600
+  ) {
+    throw new OpsletError(
+      ErrorCode.BAD_REQUEST,
+      "confirmTimeoutSec must be an integer in 0..3600",
+      "sys.reload",
+    );
+  }
+  return {
+    force,
+    confirm_timeout_sec: rawTimeout,
+    timeoutMs: options.timeoutMs,
+  };
 }
 
 export interface PingResult {
@@ -276,6 +328,13 @@ export function parseNodeInfo(data: Record<string, unknown>): NodeInfo {
     active_tasks: typeof data.active_tasks === "number" ? data.active_tasks : 0,
     active_xfers: typeof data.active_xfers === "number" ? data.active_xfers : 0,
     cwd: typeof data.cwd === "string" && data.cwd ? data.cwd : "/",
+    reload_count: typeof data.reload_count === "number" ? data.reload_count : undefined,
+    last_reload_status:
+      typeof data.last_reload_status === "string" ? data.last_reload_status : undefined,
+    reload_pending_confirm:
+      typeof data.reload_pending_confirm === "boolean" ? data.reload_pending_confirm : undefined,
+    reload_rollback_in_sec:
+      typeof data.reload_rollback_in_sec === "number" ? data.reload_rollback_in_sec : undefined,
   };
 }
 

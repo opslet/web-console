@@ -39,6 +39,7 @@ export {
 } from "./nodeState.ts";
 
 export {
+  confirmNodeReload,
   connectAllNodes,
   connectNode,
   connectNodeInteractive,
@@ -47,6 +48,7 @@ export {
   pingNode,
   refreshAllOnlineNodes,
   refreshNodeInfo,
+  reloadNode,
 } from "./nodeConn.ts";
 
 export {

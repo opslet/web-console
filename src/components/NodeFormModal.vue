@@ -20,6 +20,7 @@ import { randomBytes } from "../proto/sec.ts";
 import { bytesToHex } from "../proto/sha256.ts";
 import {
   addNode,
+  connectNodeInteractive,
   findDuplicateNode,
   type ManagedNode,
   resolveTokenStorageMode,
@@ -35,6 +36,7 @@ const props = defineProps<{
   cloneSource?: ManagedNode | null;
   defaultGroup?: string;
   prefill?: NodeFormPrefill | null;
+  reconnectOnSave?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -397,6 +399,7 @@ function submitNodeForm(): void {
         mqttPassword: "",
       };
   const storage = formTokenStorage.value;
+  let reconnectTargetId: string | null = null;
   try {
     if (props.editingNode) {
       updateNode(props.editingNode.id, {
@@ -410,6 +413,9 @@ function submitNodeForm(): void {
         encrypt: formEncrypt.value,
         ...mqttPatch,
       });
+      if (props.reconnectOnSave) {
+        reconnectTargetId = props.editingNode.id;
+      }
       showToast(t("nodeForm.updatedToast"), "success");
     } else {
       const created = addNode({
@@ -431,6 +437,11 @@ function submitNodeForm(): void {
     return;
   }
   close();
+  if (reconnectTargetId) {
+    void connectNodeInteractive(reconnectTargetId).catch((err) => {
+      showToast((err as Error).message, "error");
+    });
+  }
 }
 </script>
 

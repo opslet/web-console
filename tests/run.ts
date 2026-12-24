@@ -2056,6 +2056,45 @@ async function main(): Promise<void> {
     }
   });
 
+  await test("parseNodeInfo reload fields and normalizeReloadOptions validation", async () => {
+    const { parseNodeInfo, normalizeReloadOptions } = await import("../src/client/types.ts");
+    const info = parseNodeInfo({
+      node_id: "n-rl",
+      hostname: "h",
+      os: "linux",
+      arch: "amd64",
+      version: "0.1.0",
+      caps: ["exec"],
+      limits: { max_tasks: 4, max_xfers: 2, chunk_size: 65536, window: 16 },
+      uptime_sec: 120,
+      active_tasks: 0,
+      active_xfers: 0,
+      cwd: "/",
+      reload_count: 2,
+      last_reload_status: "pending_confirm",
+      reload_pending_confirm: true,
+      reload_rollback_in_sec: 45,
+    });
+    assert.equal(info.reload_count, 2);
+    assert.equal(info.last_reload_status, "pending_confirm");
+    assert.equal(info.reload_pending_confirm, true);
+    assert.equal(info.reload_rollback_in_sec, 45);
+
+    assert.deepEqual(normalizeReloadOptions(), {
+      force: false,
+      confirm_timeout_sec: 60,
+      timeoutMs: undefined,
+    });
+    assert.deepEqual(normalizeReloadOptions({ force: true, confirmTimeoutSec: 0 }), {
+      force: true,
+      confirm_timeout_sec: 0,
+      timeoutMs: undefined,
+    });
+    assert.throws(() => normalizeReloadOptions({ confirmTimeoutSec: -1 }));
+    assert.throws(() => normalizeReloadOptions({ confirmTimeoutSec: 3601 }));
+    assert.throws(() => normalizeReloadOptions({ confirmTimeoutSec: 1.5 }));
+  });
+
   console.log(`All ${passed} unit tests passed.`);
 }
 

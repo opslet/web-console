@@ -25,6 +25,7 @@ export interface NodeFormModalState {
   cloneSource: ManagedNode | null;
   defaultGroup: string;
   prefill: NodeFormPrefill | null;
+  reconnectOnSave: boolean;
 }
 
 export interface NodeIoModalState {
@@ -74,6 +75,7 @@ const nodeFormModalState = ref<NodeFormModalState>({
   cloneSource: null,
   defaultGroup: "",
   prefill: null,
+  reconnectOnSave: false,
 });
 const nodeIoModalState = ref<NodeIoModalState>({
   open: false,
@@ -219,16 +221,21 @@ export function openAddNodeModal(opts?: {
     cloneSource: null,
     defaultGroup: opts?.defaultGroup ?? "",
     prefill: opts?.prefill ? { ...opts.prefill } : null,
+    reconnectOnSave: false,
   };
 }
 
-export function openEditNodeModal(node: ManagedNode): void {
+export function openEditNodeModal(
+  node: ManagedNode,
+  opts?: { reconnectOnSave?: boolean },
+): void {
   nodeFormModalState.value = {
     open: true,
     editingNode: node,
     cloneSource: null,
     defaultGroup: "",
     prefill: null,
+    reconnectOnSave: Boolean(opts?.reconnectOnSave),
   };
 }
 
@@ -239,6 +246,7 @@ export function openCloneNodeModal(node: ManagedNode): void {
     cloneSource: node,
     defaultGroup: "",
     prefill: null,
+    reconnectOnSave: false,
   };
 }
 
@@ -249,6 +257,7 @@ export function closeNodeFormModal(): void {
     cloneSource: null,
     defaultGroup: "",
     prefill: null,
+    reconnectOnSave: false,
   };
 }
 

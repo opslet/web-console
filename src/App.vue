@@ -395,6 +395,7 @@ async function handleToggleConnect(): Promise<void> {
       :clone-source="nodeFormModalState.cloneSource"
       :default-group="nodeFormModalState.defaultGroup"
       :prefill="nodeFormModalState.prefill"
+      :reconnect-on-save="nodeFormModalState.reconnectOnSave"
       @close="closeNodeFormModal"
     />
     <NodeIoModal
