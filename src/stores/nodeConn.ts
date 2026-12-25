@@ -8,6 +8,8 @@ import {
   type NodeInfo,
   type ReloadOptions,
   type ReloadResult,
+  type RestartOptions,
+  type RestartResult,
 } from "../client/nodeConnection.ts";
 import { t } from "../i18n/index.ts";
 import {
@@ -180,6 +182,7 @@ export async function connectNodeInteractive(id: string): Promise<NodeInfo | nul
 }
 
 export function disconnectNode(id: string): void {
+  clearHttpRestartPoll(id);
   connectingPromises.delete(id);
   for (const [transferId, entry] of [...transferAborters]) {
     if (entry.nodeId === id) {
@@ -280,5 +283,73 @@ export async function confirmNodeReload(id: string): Promise<ConfirmReloadResult
   }
   const res = await conn.confirmReload();
   rt.reloadConfirmDeadlineMs = undefined;
+  return res;
+}
+
+const httpRestartPollTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const httpRestartPollGen = new Map<string, number>();
+
+function clearHttpRestartPoll(id: string): void {
+  httpRestartPollGen.set(id, (httpRestartPollGen.get(id) ?? 0) + 1);
+  const timer = httpRestartPollTimers.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    httpRestartPollTimers.delete(id);
+  }
+}
+
+function scheduleHttpRestartRefresh(id: string, expectedConn: NodeConnection): void {
+  clearHttpRestartPoll(id);
+  const gen = httpRestartPollGen.get(id) ?? 0;
+  let attempts = 0;
+  const maxAttempts = 8;
+
+  const isCurrent = () =>
+    httpRestartPollGen.get(id) === gen &&
+    connections.get(id) === expectedConn &&
+    expectedConn.status === "connected" &&
+    expectedConn.activeTransport === "http";
+
+  const pollOnce = () => {
+    httpRestartPollTimers.delete(id);
+    if (!isCurrent()) {
+      return;
+    }
+    attempts++;
+    void expectedConn
+      .fetchInfo()
+      .then((info) => {
+        if (!isCurrent()) return;
+        const rt = ensureRuntime(id);
+        rt.info = info;
+        rt.error = undefined;
+      })
+      .catch(() => {
+        if (!isCurrent() || attempts >= maxAttempts) return;
+        httpRestartPollTimers.set(id, setTimeout(pollOnce, 1500));
+      });
+  };
+
+  httpRestartPollTimers.set(id, setTimeout(pollOnce, 1500));
+}
+
+export async function restartNode(
+  id: string,
+  opts: RestartOptions = {},
+): Promise<RestartResult> {
+  const conn = connections.get(id);
+  if (!conn || conn.status !== "connected") {
+    throw new Error(t("overview.notConnected"));
+  }
+  const activeTransport = conn.activeTransport;
+  const res = await conn.restart(opts);
+  if (
+    activeTransport === "http" &&
+    connections.get(id) === conn &&
+    conn.status === "connected" &&
+    conn.activeTransport === "http"
+  ) {
+    scheduleHttpRestartRefresh(id, conn);
+  }
   return res;
 }

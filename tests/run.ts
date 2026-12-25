@@ -2095,6 +2095,44 @@ async function main(): Promise<void> {
     assert.throws(() => normalizeReloadOptions({ confirmTimeoutSec: 1.5 }));
   });
 
+  await test("NodeConnection.restart RPC contract and default >=30s timeout", async () => {
+    const { NodeConnection } = await import("../src/client/nodeConnection.ts");
+    const conn = new NodeConnection("http://127.0.0.1:18380", "tok", "auto", {}, 15000);
+    const calls: Array<{ op: string; data: unknown; opts: unknown }> = [];
+    (conn as unknown as { rpc: (op: string, data: unknown, opts: unknown) => Promise<unknown> }).rpc =
+      async (op, data, opts) => {
+        calls.push({ op, data, opts });
+        return {
+          ok: true,
+          restarting: true,
+          mode: "execv",
+          executable: "/usr/local/bin/opslet",
+          forced: Boolean((data as { force?: boolean }).force),
+          active_tasks: 0,
+          active_xfers: 0,
+        };
+      };
+
+    const r1 = await conn.restart();
+    assert.equal(r1.ok, true);
+    assert.equal(r1.restarting, true);
+    assert.equal(r1.mode, "execv");
+    assert.equal(r1.executable, "/usr/local/bin/opslet");
+    assert.deepEqual(calls[0], {
+      op: "sys.restart",
+      data: { force: false },
+      opts: { timeoutMs: 30000 },
+    });
+
+    const r2 = await conn.restart({ force: true, timeoutMs: 45000 });
+    assert.equal(r2.forced, true);
+    assert.deepEqual(calls[1], {
+      op: "sys.restart",
+      data: { force: true },
+      opts: { timeoutMs: 45000 },
+    });
+  });
+
   console.log(`All ${passed} unit tests passed.`);
 }
 

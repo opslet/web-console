@@ -49,6 +49,7 @@ export {
   refreshAllOnlineNodes,
   refreshNodeInfo,
   reloadNode,
+  restartNode,
 } from "./nodeConn.ts";
 
 export {

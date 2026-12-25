@@ -64,6 +64,23 @@ export interface ConfirmReloadResult {
   reload_count: number;
 }
 
+export type RestartMode = "execv" | "win_service" | "win_spawn";
+
+export interface RestartOptions {
+  force?: boolean;
+  timeoutMs?: number;
+}
+
+export interface RestartResult {
+  ok: boolean;
+  restarting: boolean;
+  mode: RestartMode | string;
+  executable: string;
+  forced: boolean;
+  active_tasks: number;
+  active_xfers: number;
+}
+
 export function normalizeReloadOptions(options: ReloadOptions = {}): {
   force: boolean;
   confirm_timeout_sec: number;

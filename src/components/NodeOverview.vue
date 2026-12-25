@@ -16,6 +16,7 @@ import {
   refreshAllOnlineNodes,
   refreshNodeInfo,
   reloadNode,
+  restartNode,
   selectNode,
   useNodeStore,
 } from "../stores/nodeStore.ts";
@@ -36,10 +37,13 @@ const actionMsg = ref("");
 const reloadModalOpen = ref(false);
 const reloadConfirmTimeoutSec = ref<number | string>(60);
 const reloadForce = ref(false);
+const restartModalOpen = ref(false);
+const restartForce = ref(false);
 const nowTickMs = ref(Date.now());
 const isActivated = ref(true);
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
 let removeReloadEscape: (() => void) | null = null;
+let removeRestartEscape: (() => void) | null = null;
 
 function stopCountdownTimer(): void {
   if (countdownTimer) {
@@ -75,8 +79,19 @@ function detachReloadEscape(): void {
   }
 }
 
+function detachRestartEscape(): void {
+  if (removeRestartEscape) {
+    removeRestartEscape();
+    removeRestartEscape = null;
+  }
+}
+
 function closeReloadModal(): void {
   reloadModalOpen.value = false;
+}
+
+function closeRestartModal(): void {
+  restartModalOpen.value = false;
 }
 
 watch(
@@ -94,6 +109,13 @@ watch(reloadModalOpen, (isOpen) => {
   }
 });
 
+watch(restartModalOpen, (isOpen) => {
+  detachRestartEscape();
+  if (isOpen) {
+    removeRestartEscape = pushEscapeHandler(closeRestartModal);
+  }
+});
+
 onActivated(() => {
   isActivated.value = true;
 });
@@ -101,13 +123,16 @@ onActivated(() => {
 onDeactivated(() => {
   isActivated.value = false;
   closeReloadModal();
+  closeRestartModal();
   detachReloadEscape();
+  detachRestartEscape();
   stopCountdownTimer();
 });
 
 onBeforeUnmount(() => {
   isActivated.value = false;
   detachReloadEscape();
+  detachRestartEscape();
   stopCountdownTimer();
 });
 
@@ -121,6 +146,37 @@ function openReloadModal(): void {
   reloadConfirmTimeoutSec.value = 60;
   reloadForce.value = false;
   reloadModalOpen.value = true;
+}
+
+function openRestartModal(): void {
+  restartForce.value = false;
+  restartModalOpen.value = true;
+}
+
+async function handleRestartSubmit(): Promise<void> {
+  const targetId = selectedNode.value?.id;
+  if (!targetId) return;
+  closeRestartModal();
+  setNodeBusy(targetId, true);
+  actionMsg.value = "";
+  try {
+    const res = await restartNode(targetId, { force: restartForce.value });
+    const msg = t("overview.restartAccepted", {
+      mode: res.mode || "unknown",
+    });
+    if (selectedNode.value?.id === targetId) {
+      actionMsg.value = msg;
+    }
+    showToast(msg, "success");
+  } catch (err) {
+    const msg = t("overview.restartFailed", { msg: (err as Error).message });
+    if (selectedNode.value?.id === targetId) {
+      actionMsg.value = msg;
+    }
+    showToast(msg, "error");
+  } finally {
+    setNodeBusy(targetId, false);
+  }
 }
 
 async function handleReloadSubmit(): Promise<void> {
@@ -194,6 +250,7 @@ watch(
   (id) => {
     actionMsg.value = "";
     closeReloadModal();
+    closeRestartModal();
     if (!id) {
       overviewMode.value = "fleet";
     }
@@ -449,6 +506,14 @@ function inspectNode(nodeId: string): void {
               {{ t("overview.reloadConfig") }}
             </button>
             <button
+              v-if="selectedRuntime.status === 'connected'"
+              class="btn btn-sm"
+              :disabled="busy"
+              @click="openRestartModal"
+            >
+              {{ t("overview.restartAgent") }}
+            </button>
+            <button
               v-if="selectedRuntime.status === 'connected' || selectedRuntime.status === 'connecting'"
               class="btn btn-sm btn-danger-soft"
               @click="disconnectNode(selectedNode.id)"
@@ -584,6 +649,36 @@ function inspectNode(nodeId: string): void {
             </button>
             <button class="btn btn-primary" type="submit" :disabled="busy">
               {{ t("overview.reloadSubmit") }}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div
+        v-if="restartModalOpen"
+        class="modal-backdrop"
+        @click.self="closeRestartModal"
+      >
+        <form class="modal-box" style="max-width: 440px" @submit.prevent="handleRestartSubmit">
+          <div class="card-title" style="margin: 0">
+            <span>{{ t("overview.restartModalTitle") }}</span>
+            <button class="btn btn-sm btn-icon" type="button" @click="closeRestartModal">×</button>
+          </div>
+          <p style="margin: 0; font-size: 13px; color: var(--text-secondary)">
+            {{ t("overview.restartModalDesc") }}
+          </p>
+          <div class="form-grid">
+            <label class="checkbox-label">
+              <input v-model="restartForce" type="checkbox" />
+              <span>{{ t("overview.restartForceLabel") }}</span>
+            </label>
+          </div>
+          <div class="modal-actions">
+            <button class="btn" type="button" @click="closeRestartModal">
+              {{ t("common.cancel") }}
+            </button>
+            <button class="btn btn-primary" type="submit" :disabled="busy">
+              {{ t("overview.restartSubmit") }}
             </button>
           </div>
         </form>

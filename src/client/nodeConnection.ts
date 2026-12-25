@@ -52,6 +52,8 @@ import {
   type PutFileResult,
   type ReloadOptions,
   type ReloadResult,
+  type RestartOptions,
+  type RestartResult,
   requirePositiveStreamId,
   type TransportPreference,
 } from "./types.ts";
@@ -70,6 +72,9 @@ export {
   type GetFileResult,
   type ReloadOptions,
   type ReloadResult,
+  type RestartMode,
+  type RestartOptions,
+  type RestartResult,
   MAX_BROWSER_DOWNLOAD_BYTES,
   type MqttConnectionOptions,
   type NodeConnectionCallbacks,
@@ -1026,6 +1031,21 @@ export class NodeConnection {
       }
     }
     return res;
+  }
+
+  async restart(options: RestartOptions = {}): Promise<RestartResult> {
+    const force = Boolean(options.force ?? false);
+    const timeoutMs = options.timeoutMs ?? Math.max(this.timeoutMs, 30000);
+    const data = await this.rpc("sys.restart", { force }, { timeoutMs });
+    return {
+      ok: Boolean(data.ok),
+      restarting: Boolean(data.restarting),
+      mode: typeof data.mode === "string" ? data.mode : "",
+      executable: typeof data.executable === "string" ? data.executable : "",
+      forced: Boolean(data.forced),
+      active_tasks: typeof data.active_tasks === "number" ? data.active_tasks : 0,
+      active_xfers: typeof data.active_xfers === "number" ? data.active_xfers : 0,
+    };
   }
 
   async spawnExec(opts: ExecRunOptions): Promise<RemoteExecHandle> {
