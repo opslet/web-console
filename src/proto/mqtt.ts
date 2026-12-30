@@ -12,7 +12,6 @@ import { ErrorCode, OpsletError } from "./protocol.ts";
 
 export const MQTT_MAX_RX_BUFFER_BYTES = Math.floor(2.5 * 1024 * 1024);
 export const MQTT_WS_OPEN = 1;
-export const MQTT_WS_CLOSED = 3;
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });

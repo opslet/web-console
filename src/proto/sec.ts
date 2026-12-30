@@ -307,11 +307,6 @@ export function parseAuthSigEx(
   return null;
 }
 
-export function parseAuthSig(hdrVal: string | null | undefined): string | null {
-  const parsed = parseAuthSigEx(hdrVal);
-  return parsed && !parsed.encrypt ? parsed.sig : null;
-}
-
 export function genNonceHex(): string {
   return bytesToHex(randomBytes(SEC_NONCE_SIZE));
 }
