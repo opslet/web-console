@@ -100,6 +100,7 @@ export class MqttChannel {
         // ignore
       }
     }
+    this.sec?.reset();
     this.sec = undefined;
   }
 
@@ -241,6 +242,7 @@ export class MqttChannel {
         return;
       }
       if (resetSession || !this.sec) {
+        this.sec?.reset();
         this.sec = new SecSession({ encrypt: this.host.encrypt });
       }
       const sec = this.sec;
@@ -388,6 +390,7 @@ export class MqttChannel {
 
   private handleClosed(reason: string): void {
     this.client = undefined;
+    this.sec?.reset();
     this.sec = undefined;
     this._recoveryPromise = undefined;
     this.rekeyInFlight = false;

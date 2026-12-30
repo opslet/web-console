@@ -90,6 +90,7 @@ export class ChaCha20Stream {
   private blockOffset = 64;
   private readonly maxBytes: number;
   private processedBytes = 0;
+  private wiped = false;
 
   constructor(key: Uint8Array, nonce12: Uint8Array, initialCounter = 0) {
     if (key.byteLength !== 32) {
@@ -116,6 +117,9 @@ export class ChaCha20Stream {
   }
 
   process(input: Uint8Array, out?: Uint8Array): Uint8Array {
+    if (this.wiped) {
+      throw new Error("ChaCha20Stream has been wiped");
+    }
     const len = input.byteLength;
     const dst = out ?? new Uint8Array(len);
     if (dst.byteLength < len) {
@@ -149,6 +153,8 @@ export class ChaCha20Stream {
     this.work.fill(0);
     this.block.fill(0);
     this.blockOffset = 64;
+    this.processedBytes = this.maxBytes;
+    this.wiped = true;
   }
 }
 

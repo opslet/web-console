@@ -90,21 +90,35 @@ export function ctEqual(a: Uint8Array | string, b: Uint8Array | string): boolean
 export function hmacSha256(key: Uint8Array | string, msg: Uint8Array | string): Uint8Array {
   const rawKey = toBytes(key);
   const keyBlock = new Uint8Array(64);
-  if (rawKey.byteLength > 64) {
-    keyBlock.set(new Sha256().update(rawKey).digest(), 0);
-  } else {
-    keyBlock.set(rawKey, 0);
-  }
-
   const ipad = new Uint8Array(64);
   const opad = new Uint8Array(64);
-  for (let i = 0; i < 64; i += 1) {
-    ipad[i] = keyBlock[i] ^ 0x36;
-    opad[i] = keyBlock[i] ^ 0x5c;
-  }
+  let hashedKey: Uint8Array | null = null;
+  let inner: Uint8Array | null = null;
+  try {
+    if (rawKey.byteLength > 64) {
+      hashedKey = new Sha256().update(rawKey).digest();
+      keyBlock.set(hashedKey, 0);
+    } else {
+      keyBlock.set(rawKey, 0);
+    }
 
-  const inner = new Sha256().update(ipad).update(toBytes(msg)).digest();
-  return new Sha256().update(opad).update(inner).digest();
+    for (let i = 0; i < 64; i += 1) {
+      ipad[i] = keyBlock[i] ^ 0x36;
+      opad[i] = keyBlock[i] ^ 0x5c;
+    }
+
+    inner = new Sha256().update(ipad).update(toBytes(msg)).digest();
+    return new Sha256().update(opad).update(inner).digest();
+  } finally {
+    if (typeof key === "string") {
+      rawKey.fill(0);
+    }
+    hashedKey?.fill(0);
+    keyBlock.fill(0);
+    ipad.fill(0);
+    opad.fill(0);
+    inner?.fill(0);
+  }
 }
 
 export function hkdfExtract(salt: Uint8Array, ikm: Uint8Array): Uint8Array {
@@ -120,18 +134,28 @@ export function hkdfExpand(prk: Uint8Array, info: Uint8Array, length: number): U
   let offset = 0;
   let t: Uint8Array = new Uint8Array(0);
   let counter = 1;
-  while (offset < length) {
-    const input = new Uint8Array(t.byteLength + info.byteLength + 1);
-    input.set(t, 0);
-    input.set(info, t.byteLength);
-    input[t.byteLength + info.byteLength] = counter;
-    t = hmacSha256(prk, input);
-    const take = Math.min(t.byteLength, length - offset);
-    out.set(t.subarray(0, take), offset);
-    offset += take;
-    counter += 1;
+  try {
+    while (offset < length) {
+      const input = new Uint8Array(t.byteLength + info.byteLength + 1);
+      try {
+        input.set(t, 0);
+        input.set(info, t.byteLength);
+        input[t.byteLength + info.byteLength] = counter;
+        const nextT = hmacSha256(prk, input);
+        t.fill(0);
+        t = nextT;
+      } finally {
+        input.fill(0);
+      }
+      const take = Math.min(t.byteLength, length - offset);
+      out.set(t.subarray(0, take), offset);
+      offset += take;
+      counter += 1;
+    }
+    return out;
+  } finally {
+    t.fill(0);
   }
-  return out;
 }
 
 function readU64BE(buf: Uint8Array, off: number): bigint {
@@ -578,7 +602,10 @@ export function peekRecord(data: Uint8Array): SecRecord | null {
     return null;
   }
   const flags = data[3];
-  if ((flags & 0xf8) !== 0 || flags < RecType.AUTH_INIT || flags > RecType.DATA_FRAME) {
+  if ((flags & 0xf8) !== 0 || flags < RecType.AUTH_INIT || flags > RecType.STATUS) {
+    return null;
+  }
+  if (flags === RecType.STATUS && verAlg !== SEC_VER_ALG_AEAD) {
     return null;
   }
   return {
@@ -781,6 +808,12 @@ interface SessionKeys {
   rxWin: ReplayWindow;
 }
 
+function wipeSessionKeys(keys: Pick<SessionKeys, "kC2a" | "kA2c"> | null): void {
+  if (!keys) return;
+  keys.kC2a.fill(0);
+  keys.kA2c.fill(0);
+}
+
 const U64_MAX = 0xffffffffffffffffn;
 const PREV_GRACE_MS = 15000;
 
@@ -811,35 +844,29 @@ export class SecSession {
 
   get isHandshakeInFlight(): boolean {
     if (this.hsInFlight && monoMs() - this.hsStartedMs >= HANDSHAKE_TIMEOUT_MS) {
-      this.hsInFlight = false;
-      this.hsStartedMs = 0;
-      this.hsNonceInit = new Uint8Array(0);
+      this.cancelHandshake();
     }
     return this.hsInFlight;
   }
 
   cancelHandshake(): void {
+    this.hsNonceInit.fill(0);
     this.hsInFlight = false;
     this.hsStartedMs = 0;
     this.hsNonceInit = new Uint8Array(0);
   }
 
-  reset(): void {
-    if (this.active) {
-      this.active.kC2a.fill(0);
-      this.active.kA2c.fill(0);
-    }
-    if (this.prev) {
-      this.prev.kC2a.fill(0);
-      this.prev.kA2c.fill(0);
-    }
-    this.hsNonceInit.fill(0);
-    this.active = null;
+  private clearPrev(): void {
+    wipeSessionKeys(this.prev);
     this.prev = null;
     this.prevExpiresMs = 0;
-    this.hsInFlight = false;
-    this.hsStartedMs = 0;
-    this.hsNonceInit = new Uint8Array(0);
+  }
+
+  reset(): void {
+    wipeSessionKeys(this.active);
+    this.active = null;
+    this.clearPrev();
+    this.cancelHandshake();
   }
 
   buildInit(sk: string | Uint8Array, txAad: string, nodeId = ""): Uint8Array {
@@ -853,10 +880,19 @@ export class SecSession {
     }
     const nonceInit = randomBytes(SEC_NONCE_SIZE);
     const payload = new Uint8Array(SEC_NONCE_SIZE + 1 + nidBytes.byteLength);
-    payload.set(nonceInit, 0);
-    payload[SEC_NONCE_SIZE] = nidBytes.byteLength;
-    payload.set(nidBytes, SEC_NONCE_SIZE + 1);
-    const pkt = sealRecord(RecType.AUTH_INIT, 0n, 0n, skBytes, txAad, payload, this.expectedVerAlg);
+    let pkt: Uint8Array;
+    try {
+      payload.set(nonceInit, 0);
+      payload[SEC_NONCE_SIZE] = nidBytes.byteLength;
+      payload.set(nidBytes, SEC_NONCE_SIZE + 1);
+      pkt = sealRecord(RecType.AUTH_INIT, 0n, 0n, skBytes, txAad, payload, this.expectedVerAlg);
+    } catch (err) {
+      nonceInit.fill(0);
+      throw err;
+    } finally {
+      payload.fill(0);
+    }
+    this.hsNonceInit.fill(0);
     this.hsInFlight = true;
     this.hsStartedMs = monoMs();
     this.hsNonceInit = nonceInit;
@@ -864,7 +900,7 @@ export class SecSession {
   }
 
   handleResp(sk: string | Uint8Array, rxAad: string, channelId: string, pkt: Uint8Array): boolean {
-    if (!this.hsInFlight) return false;
+    if (!this.isHandshakeInFlight) return false;
     const skBytes = toBytes(sk);
     if (skBytes.byteLength === 0) return false;
     const rec = peekRecord(pkt);
@@ -891,14 +927,17 @@ export class SecSession {
       channelId,
       this.encrypt,
     );
-    if (sid !== rec.sid) return false;
+    if (sid !== rec.sid) {
+      wipeSessionKeys({ kC2a, kA2c });
+      return false;
+    }
 
     if (this.active) {
+      this.clearPrev();
       this.prev = this.active;
       this.prevExpiresMs = monoMs() + PREV_GRACE_MS;
     } else {
-      this.prev = null;
-      this.prevExpiresMs = 0;
+      this.clearPrev();
     }
     this.active = {
       sid,
@@ -907,9 +946,7 @@ export class SecSession {
       txSeq: 0n,
       rxWin: new ReplayWindow(),
     };
-    this.hsInFlight = false;
-    this.hsStartedMs = 0;
-    this.hsNonceInit = new Uint8Array(0);
+    this.cancelHandshake();
     return true;
   }
 
@@ -951,31 +988,32 @@ export class SecSession {
     rxAad: string,
     pkt: Uint8Array,
   ): { ok: boolean; verMismatch?: boolean; flags: number; payload: Uint8Array } {
-    if (!this.active) return { ok: false, flags: 0, payload: new Uint8Array(0) };
     if (
-      pkt.byteLength >= SEC_OVERHEAD &&
-      pkt[0] === SEC_MAGIC_0 &&
-      pkt[1] === SEC_MAGIC_1 &&
-      pkt[2] !== this.expectedVerAlg
+      pkt.byteLength < SEC_OVERHEAD ||
+      pkt[0] !== SEC_MAGIC_0 ||
+      pkt[1] !== SEC_MAGIC_1
     ) {
-      return { ok: false, verMismatch: true, flags: pkt[3], payload: new Uint8Array(0) };
+      return { ok: false, flags: 0, payload: new Uint8Array(0) };
+    }
+    const flags = pkt[3];
+    if (flags !== RecType.DATA_CTRL && flags !== RecType.DATA_FRAME) {
+      return { ok: false, flags: 0, payload: new Uint8Array(0) };
+    }
+    if (readU64BE(pkt, 4) === 0n || readU64BE(pkt, 12) === 0n) {
+      return { ok: false, flags: 0, payload: new Uint8Array(0) };
+    }
+    if (pkt[2] !== this.expectedVerAlg) {
+      return { ok: false, verMismatch: true, flags, payload: new Uint8Array(0) };
+    }
+    if (!this.active) {
+      return { ok: false, flags: 0, payload: new Uint8Array(0) };
     }
     const rec = peekRecord(pkt);
     if (!rec) {
       return { ok: false, flags: 0, payload: new Uint8Array(0) };
     }
-    if (rec.verAlg !== this.expectedVerAlg) {
-      return { ok: false, verMismatch: true, flags: rec.flags, payload: new Uint8Array(0) };
-    }
-    if (rec.flags !== RecType.DATA_CTRL && rec.flags !== RecType.DATA_FRAME) {
-      return { ok: false, flags: 0, payload: new Uint8Array(0) };
-    }
-    if (rec.seq === 0n) {
-      return { ok: false, flags: 0, payload: new Uint8Array(0) };
-    }
     if (this.prev && monoMs() >= this.prevExpiresMs) {
-      this.prev = null;
-      this.prevExpiresMs = 0;
+      this.clearPrev();
     }
     const openKey = (kA2c: Uint8Array): Uint8Array | null => {
       if (this.encrypt) {
@@ -992,10 +1030,6 @@ export class SecSession {
         return { ok: false, flags: 0, payload: new Uint8Array(0) };
       }
       this.active.rxWin.accept(rec.seq);
-      if (this.prev) {
-        this.prev = null;
-        this.prevExpiresMs = 0;
-      }
       return { ok: true, flags: rec.flags, payload: pt };
     }
     if (this.prev && rec.sid === this.prev.sid) {
