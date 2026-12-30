@@ -33,6 +33,7 @@ export class RemoteExecHandle {
   private readonly captureOutput: boolean;
   private cleanupFn?: () => void;
   private stdinSeq = 0;
+  private stdinChain: Promise<void> = Promise.resolve();
 
   private readonly stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
   private readonly stderrDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -203,7 +204,10 @@ export class RemoteExecHandle {
     this.stopHttpLogPoller();
     if (!this.exitData && !this.error) {
       this.failTask(new OpsletError(ErrorCode.INTERNAL_ERROR, reason));
+      return;
     }
+    this.markEof();
+    this.runCleanup();
   }
 
   private sleepPoll(ms: number): Promise<void> {
@@ -306,7 +310,13 @@ export class RemoteExecHandle {
     })();
   }
 
-  async writeStdin(data: string | Uint8Array = "", eof = false): Promise<void> {
+  writeStdin(data: string | Uint8Array = "", eof = false): Promise<void> {
+    const run = this.stdinChain.then(() => this.writeStdinSerial(data, eof));
+    this.stdinChain = run.catch(() => {});
+    return run;
+  }
+
+  private async writeStdinSerial(data: string | Uint8Array, eof: boolean): Promise<void> {
     let bytes: Uint8Array;
     if (typeof data === "string") {
       if (!data.includes("\0")) {
@@ -384,24 +394,23 @@ export class RemoteExecHandle {
 
   async wait(timeoutMs?: number): Promise<ExecResult> {
     if (this.result) return this.result;
+    if (!this.exitData && !this.error) {
+      await new Promise<void>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const onDone = () => {
+          if (timer) clearTimeout(timer);
+          resolve();
+        };
+        if (timeoutMs !== undefined) {
+          timer = setTimeout(() => {
+            this.exitWaiters = this.exitWaiters.filter((fn) => fn !== onDone);
+            reject(new OpsletError(ErrorCode.TIMEOUT, "timed out waiting for task exit"));
+          }, timeoutMs);
+        }
+        this.exitWaiters.push(onDone);
+      });
+    }
     try {
-      if (!this.exitData && !this.error) {
-        await new Promise<void>((resolve, reject) => {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const onDone = () => {
-            if (timer) clearTimeout(timer);
-            resolve();
-          };
-          if (timeoutMs !== undefined) {
-            timer = setTimeout(() => {
-              this.exitWaiters = this.exitWaiters.filter((fn) => fn !== onDone);
-              this.stopHttpLogPoller();
-              reject(new OpsletError(ErrorCode.TIMEOUT, "timed out waiting for task exit"));
-            }, timeoutMs);
-          }
-          this.exitWaiters.push(onDone);
-        });
-      }
       if (this.expectEofFrame && !this.eofReceived && !this.error) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
@@ -434,7 +443,9 @@ export class RemoteExecHandle {
       };
       return this.result;
     } finally {
-      this.runCleanup();
+      if (this.exitData || this.error) {
+        this.runCleanup();
+      }
     }
   }
 }
