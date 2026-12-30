@@ -2133,6 +2133,618 @@ async function main(): Promise<void> {
     });
   });
 
+  await test("SecSession keeps prev grace slot after active packet until PREV_GRACE_MS", () => {
+    const sk = "rekey-grace-sk-0123456789";
+    const skBytes = utf8Encode(sk);
+    const channelId = "mqtt:opslet/node1/c/c-rekeytest0000000000000000";
+    const aadCtrlDown = "mqtt:c2a:opslet/node1/c/c-rekeytest0000000000000000/ctrl/down";
+    const aadCtrlUp = "mqtt:a2c:opslet/node1/c/c-rekeytest0000000000000000/ctrl/up";
+    const aadStreamUp = "mqtt:a2c:opslet/node1/c/c-rekeytest0000000000000000/stream/up";
+
+    const origNow = globalThis.performance.now.bind(globalThis.performance);
+    let fakeNow = 100_000;
+    globalThis.performance.now = () => fakeNow;
+    try {
+      for (const encrypt of [false, true]) {
+        const verAlg = encrypt ? SEC_VER_ALG_AEAD : SEC_VER_ALG;
+        const sealA2c = (
+          recType: RecType,
+          sid: bigint,
+          seq: bigint,
+          kA2c: Uint8Array,
+          aad: string,
+          payload: Uint8Array,
+        ): Uint8Array =>
+          encrypt
+            ? sealRecordAead(recType, sid, seq, kA2c, aad, payload)
+            : sealRecord(recType, sid, seq, kA2c, aad, payload, SEC_VER_ALG);
+
+        const completeHandshake = (
+          sess: SecSession,
+          respSeed: number,
+        ): ReturnType<typeof deriveSessionKeys> => {
+          const initPkt = sess.buildInit(sk, aadCtrlDown, "node1");
+          const initRec = peekRecord(initPkt);
+          assert.ok(initRec);
+          const nonceInit = initRec.payload.subarray(0, 16);
+          const nonceResp = new Uint8Array(16).fill(respSeed);
+          const keys = deriveSessionKeys(sk, nonceInit, nonceResp, channelId, encrypt);
+          const respPayload = new Uint8Array(32);
+          respPayload.set(nonceInit, 0);
+          respPayload.set(nonceResp, 16);
+          const respPkt = sealRecord(
+            RecType.AUTH_RESP,
+            keys.sid,
+            0n,
+            skBytes,
+            aadCtrlUp,
+            respPayload,
+            verAlg,
+          );
+          assert.equal(sess.handleResp(sk, aadCtrlUp, channelId, respPkt), true);
+          return keys;
+        };
+
+        fakeNow = 100_000;
+        const sess = new SecSession({ encrypt });
+        const k1 = completeHandshake(sess, 0x11);
+
+        const s1Seq1 = sealA2c(RecType.DATA_FRAME, k1.sid, 1n, k1.kA2c, aadStreamUp, utf8Encode("s1-f1"));
+        const u1 = sess.unwrapData(aadStreamUp, s1Seq1);
+        assert.equal(u1.ok, true);
+        assert.equal(Buffer.from(u1.payload).toString("utf8"), "s1-f1");
+
+        // Rekey at fakeNow=101_000 -> k1 enters prev grace slot (expires at 116_000)
+        fakeNow = 101_000;
+        const k2 = completeHandshake(sess, 0x22);
+        assert.ok(k2.sid !== k1.sid);
+
+        const prevSlot = (
+          sess as unknown as { prev: { kC2a: Uint8Array; kA2c: Uint8Array } | null }
+        ).prev;
+        assert.ok(prevSlot !== null);
+        const prevKC2a = prevSlot.kC2a;
+        const prevKA2c = prevSlot.kA2c;
+        assert.ok(prevKC2a.some((b) => b !== 0) && prevKA2c.some((b) => b !== 0));
+
+        // Active sid packet arrives first on ctrl/up (e.g. rekey sys.ping response)
+        const s2Seq1 = sealA2c(RecType.DATA_CTRL, k2.sid, 1n, k2.kA2c, aadCtrlUp, utf8Encode('{"ok":true}'));
+        const u2 = sess.unwrapData(aadCtrlUp, s2Seq1);
+        assert.equal(u2.ok, true);
+        assert.equal(Buffer.from(u2.payload).toString("utf8"), '{"ok":true}');
+
+        // In-flight prev sid packet arriving on stream/up within grace window must still unwrap
+        fakeNow = 115_999;
+        const s1Seq2 = sealA2c(RecType.DATA_FRAME, k1.sid, 2n, k1.kA2c, aadStreamUp, utf8Encode("s1-f2"));
+        const u3 = sess.unwrapData(aadStreamUp, s1Seq2);
+        assert.equal(u3.ok, true);
+        assert.equal(u3.flags, RecType.DATA_FRAME);
+        assert.equal(Buffer.from(u3.payload).toString("utf8"), "s1-f2");
+
+        // Replay protection holds independently on both active and prev slots
+        assert.equal(sess.unwrapData(aadCtrlUp, s2Seq1).ok, false);
+        assert.equal(sess.unwrapData(aadStreamUp, s1Seq1).ok, false);
+        assert.equal(sess.unwrapData(aadStreamUp, s1Seq2).ok, false);
+
+        // Interleaved active and prev packets continue working before expiry
+        const s2Seq2 = sealA2c(RecType.DATA_CTRL, k2.sid, 2n, k2.kA2c, aadCtrlUp, utf8Encode('{"n":2}'));
+        assert.equal(sess.unwrapData(aadCtrlUp, s2Seq2).ok, true);
+        const s1Seq3 = sealA2c(RecType.DATA_FRAME, k1.sid, 3n, k1.kA2c, aadStreamUp, utf8Encode("s1-f3"));
+        assert.equal(sess.unwrapData(aadStreamUp, s1Seq3).ok, true);
+
+        // Once PREV_GRACE_MS expires, prev is rejected and its keys are zeroed
+        fakeNow = 116_000;
+        const s1Seq4 = sealA2c(RecType.DATA_FRAME, k1.sid, 4n, k1.kA2c, aadStreamUp, utf8Encode("s1-f4"));
+        assert.equal(sess.unwrapData(aadStreamUp, s1Seq4).ok, false);
+        assert.equal((sess as unknown as { prev: unknown }).prev, null);
+        assert.equal(prevKC2a.every((b) => b === 0), true);
+        assert.equal(prevKA2c.every((b) => b === 0), true);
+
+        // Active session continues working after prev expiry
+        const s2Seq3 = sealA2c(RecType.DATA_CTRL, k2.sid, 3n, k2.kA2c, aadCtrlUp, utf8Encode('{"n":3}'));
+        assert.equal(sess.unwrapData(aadCtrlUp, s2Seq3).ok, true);
+      }
+    } finally {
+      globalThis.performance.now = origNow;
+    }
+  });
+
+  await test("NodeConnection disconnect() synchronously clears connectingPromise for immediate reconnect", async () => {
+    const conn = new NodeConnection("http://127.0.0.1:18380", "tok", "http", {}, 5000);
+    const makeInfo = (nodeId: string) => ({
+      node_id: nodeId,
+      hostname: nodeId,
+      os: "linux",
+      arch: "amd64",
+      version: "0.1.0",
+      caps: ["exec"],
+      limits: { max_tasks: 4, max_xfers: 2, chunk_size: 65536, window: 16 },
+      uptime_sec: 10,
+      active_tasks: 0,
+      active_xfers: 0,
+      cwd: "/",
+    });
+
+    const waiters: Array<{
+      resolve: (v: Record<string, unknown>) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    (conn as unknown as { rpc: (op: string) => Promise<Record<string, unknown>> }).rpc = () =>
+      new Promise((resolve, reject) => {
+        waiters.push({ resolve, reject });
+      });
+
+    try {
+      const internal = conn as unknown as { connectingPromise?: Promise<unknown> };
+      const p1 = conn.connect();
+      const firstConnecting = internal.connectingPromise;
+      assert.ok(firstConnecting !== undefined);
+      assert.equal(waiters.length, 1);
+
+      // Synchronous disconnect + immediate connect before p1's .finally() microtask runs
+      conn.disconnect();
+      assert.equal(internal.connectingPromise, undefined);
+      const p2 = conn.connect();
+      assert.ok(internal.connectingPromise !== undefined && internal.connectingPromise !== firstConnecting);
+      assert.equal(waiters.length, 2);
+      assert.equal(conn.status, "connecting");
+
+      // Settling the stale attempt must reject p1 without disturbing p2
+      waiters[0].resolve(makeInfo("stale-node"));
+      await assert.rejects(p1, /connection cancelled/);
+      assert.equal(conn.status, "connecting");
+
+      waiters[1].resolve(makeInfo("fresh-node"));
+      const info = await p2;
+      assert.equal(info.node_id, "fresh-node");
+      assert.equal(conn.status, "connected");
+    } finally {
+      conn.disconnect();
+    }
+  });
+
+  await test("NodeConnection auto-reconnect advances connectEpoch and ignores stale heartbeat/recoverSession failures", async () => {
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+
+    const scheduledTimeouts = new Map<number, () => void>();
+    const scheduledIntervals = new Map<number, () => void>();
+    let nextTimerId = 1;
+
+    globalThis.setTimeout = ((fn: () => void) => {
+      const id = nextTimerId++;
+      scheduledTimeouts.set(id, fn);
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      scheduledTimeouts.delete(id as unknown as number);
+    }) as typeof clearTimeout;
+    globalThis.setInterval = ((fn: () => void) => {
+      const id = nextTimerId++;
+      scheduledIntervals.set(id, fn);
+      return id as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+      scheduledIntervals.delete(id as unknown as number);
+    }) as typeof clearInterval;
+
+    const conn = new NodeConnection(
+      "ws://127.0.0.1:18083/mqtt",
+      "tok",
+      "mqtt",
+      {},
+      5000,
+      { nodeId: "node-m1" },
+    );
+    const makeInfo = () => ({
+      node_id: "node-m1",
+      hostname: "h1",
+      os: "linux",
+      arch: "amd64",
+      version: "0.1.0",
+      caps: ["exec"],
+      limits: { max_tasks: 4, max_xfers: 2, chunk_size: 65536, window: 16 },
+      uptime_sec: 10,
+      active_tasks: 0,
+      active_xfers: 0,
+      cwd: "/",
+    });
+
+    type ConnInternal = {
+      connectEpoch: number;
+      heartbeatFailures: number;
+      reconnectAttempts: number;
+      reconnectTimer?: ReturnType<typeof setTimeout>;
+      mqtt: {
+        _nodeId: string;
+        client?: unknown;
+        open: (epoch: number) => Promise<void>;
+        performHandshake: (epoch: number, resetSession: boolean) => Promise<void>;
+        recoverSession: () => Promise<void>;
+        handleClosed: (reason: string) => void;
+      };
+      rpc: (op: string) => Promise<Record<string, unknown>>;
+      ping: () => Promise<unknown>;
+    };
+    const internal = conn as unknown as ConnInternal;
+
+    let openCount = 0;
+    internal.mqtt.open = async () => {
+      openCount += 1;
+      internal.mqtt._nodeId = "node-m1";
+      internal.mqtt.client = { id: openCount, disconnect: () => {} };
+    };
+    internal.rpc = async (op: string) => {
+      assert.equal(op, "sys.info");
+      return makeInfo();
+    };
+
+    let rejectStalePing!: (err: Error) => void;
+    let rejectStaleRecover!: (err: Error) => void;
+    internal.ping = () =>
+      new Promise((_, reject) => {
+        rejectStalePing = reject;
+      });
+    internal.mqtt.performHandshake = () =>
+      new Promise((_, reject) => {
+        rejectStaleRecover = reject;
+      });
+
+    try {
+      await conn.connect();
+      assert.equal(conn.status, "connected");
+      assert.equal(openCount, 1);
+      const epoch1 = internal.connectEpoch;
+
+      // Start a heartbeat ping and an MQTT recoverSession in session 1
+      const hbCallbacks = [...scheduledIntervals.values()];
+      assert.equal(hbCallbacks.length, 1);
+      hbCallbacks[0]();
+      const recoverPromise = internal.mqtt.recoverSession();
+
+      // Simulate session 1 closing -> scheduleReconnect runs
+      internal.mqtt.handleClosed("broker dropped");
+      assert.equal(conn.status, "connecting");
+      assert.equal(internal.reconnectAttempts, 1);
+      assert.ok(internal.connectEpoch > epoch1);
+
+      // Even if stale recoverSession rejects before reconnect timer fires, reconnectAttempts stays 1
+      rejectStaleRecover(new OpsletError(ErrorCode.TIMEOUT, "stale recover failed"));
+      await recoverPromise;
+      assert.equal(internal.reconnectAttempts, 1);
+
+      // Fire the single scheduled reconnect timer to establish session 2
+      assert.equal(scheduledTimeouts.size, 1);
+      const [reconnectFn] = [...scheduledTimeouts.values()];
+      scheduledTimeouts.clear();
+      reconnectFn();
+      // Let connectInternal(true) settle
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+      assert.equal(conn.status, "connected");
+      assert.equal(conn.activeTransport, "mqtt");
+      assert.equal(openCount, 2);
+      const epoch2 = internal.connectEpoch;
+      assert.ok(epoch2 > epoch1);
+
+      // Now reject session 1's stale heartbeat ping (even with UNAUTHORIZED)
+      rejectStalePing(new OpsletError(ErrorCode.UNAUTHORIZED, "stale heartbeat auth fail"));
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      // Session 2 must remain healthy with zero heartbeat failures and no extra reconnect
+      assert.equal(conn.status, "connected");
+      assert.equal(conn.activeTransport, "mqtt");
+      assert.equal(internal.heartbeatFailures, 0);
+      assert.equal(internal.reconnectTimer, undefined);
+      assert.equal(scheduledTimeouts.size, 0);
+      assert.equal(openCount, 2);
+    } finally {
+      conn.disconnect();
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
+    }
+  });
+
+  await test("NodeConnection external connect() during in-flight auto-reconnect joins connectingPromise", async () => {
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+
+    const scheduledTimeouts = new Map<number, () => void>();
+    let nextTimerId = 1;
+
+    globalThis.setTimeout = ((fn: () => void) => {
+      const id = nextTimerId++;
+      scheduledTimeouts.set(id, fn);
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      scheduledTimeouts.delete(id as unknown as number);
+    }) as typeof clearTimeout;
+    globalThis.setInterval = (() => {
+      return nextTimerId++ as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = (() => {}) as typeof clearInterval;
+
+    const conn = new NodeConnection("http://127.0.0.1:18380", "tok", "ws", {}, 5000);
+    const makeInfo = (n: number) => ({
+      node_id: `ws-node-${n}`,
+      hostname: "h-ws",
+      os: "linux",
+      arch: "amd64",
+      version: "0.1.0",
+      caps: ["exec"],
+      limits: { max_tasks: 4, max_xfers: 2, chunk_size: 65536, window: 16 },
+      uptime_sec: n,
+      active_tasks: 0,
+      active_xfers: 0,
+      cwd: "/",
+    });
+
+    type ConnInternal = {
+      connectingPromise?: Promise<unknown>;
+      reconnectAttempts: number;
+      scheduleReconnect: (reason: string) => void;
+      openWebSocket: (epoch: number) => Promise<void>;
+      rpc: (op: string) => Promise<Record<string, unknown>>;
+    };
+    const internal = conn as unknown as ConnInternal;
+
+    let wsOpenCalls = 0;
+    let pendingWsOpen: { resolve: () => void; reject: (err: Error) => void } | undefined;
+    internal.openWebSocket = async () => {
+      wsOpenCalls += 1;
+      if (wsOpenCalls === 1) return;
+      await new Promise<void>((resolve, reject) => {
+        pendingWsOpen = { resolve, reject };
+      });
+    };
+    internal.rpc = async () => makeInfo(wsOpenCalls);
+
+    try {
+      const info1 = await conn.connect();
+      assert.equal(info1.node_id, "ws-node-1");
+      assert.equal(wsOpenCalls, 1);
+
+      // Trigger auto-reconnect and fire timer so connectInternal(true) is in flight
+      internal.scheduleReconnect("ws dropped");
+      assert.equal(scheduledTimeouts.size, 1);
+      const [fn1] = [...scheduledTimeouts.values()];
+      scheduledTimeouts.clear();
+      fn1();
+
+      assert.equal(wsOpenCalls, 2);
+      const autoPromise = internal.connectingPromise;
+      assert.ok(autoPromise !== undefined);
+
+      // External connect() calls must join the active auto-reconnect promise without opening a 3rd socket
+      const ext1 = conn.connect();
+      const ext2 = conn.connect();
+      assert.equal(internal.connectingPromise, autoPromise);
+      assert.equal(wsOpenCalls, 2);
+
+      pendingWsOpen!.resolve();
+      const [r1, r2, rAuto] = await Promise.all([ext1, ext2, autoPromise]);
+      assert.equal(r1.node_id, "ws-node-2");
+      assert.equal(r2.node_id, "ws-node-2");
+      assert.equal((rAuto as { node_id: string }).node_id, "ws-node-2");
+      assert.equal(conn.status, "connected");
+      assert.equal(internal.connectingPromise, undefined);
+
+      // Joining an auto-reconnect that fails must still preserve the background reconnect schedule
+      internal.scheduleReconnect("ws dropped again");
+      assert.equal(internal.reconnectAttempts, 1);
+      const [fn2] = [...scheduledTimeouts.values()];
+      scheduledTimeouts.clear();
+      fn2();
+      assert.equal(wsOpenCalls, 3);
+      const autoFailPromise = internal.connectingPromise;
+      assert.ok(autoFailPromise !== undefined);
+
+      const extFail = conn.connect();
+      assert.equal(internal.connectingPromise, autoFailPromise);
+      assert.equal(wsOpenCalls, 3);
+      pendingWsOpen!.reject(new OpsletError(ErrorCode.INTERNAL_ERROR, "dial failed"));
+      await assert.rejects(extFail, /dial failed/);
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve();
+      }
+      assert.equal(internal.connectingPromise, undefined);
+      assert.equal(internal.reconnectAttempts, 2);
+      assert.equal(scheduledTimeouts.size, 1);
+    } finally {
+      conn.disconnect();
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
+    }
+  });
+
+  await test("NodeConnection auto mode stream putFile/getFile fast-fail without spinning after HTTP fallback", async () => {
+    const makeInfo = () => ({
+      node_id: "auto-node",
+      hostname: "h-auto",
+      os: "linux",
+      arch: "amd64",
+      version: "0.1.0",
+      caps: ["exec", "file"],
+      limits: { max_tasks: 4, max_xfers: 2, chunk_size: 65536, window: 16 },
+      uptime_sec: 10,
+      active_tasks: 0,
+      active_xfers: 0,
+      cwd: "/",
+    });
+
+    type StreamConnInternal = {
+      ws?: { readyState: number; close: () => void };
+      wsSec?: { reset: () => void };
+      _status: string;
+      _activeTransport?: string;
+      setStatus: (s: string, err?: string) => void;
+      openWebSocket: (epoch: number) => Promise<void>;
+      failAllPending: (reason: string, code?: number) => void;
+      sendStreamFrame: (frame: unknown) => void;
+      sendControlEvent: (op: string, data: Record<string, unknown>) => void;
+      rpc: (
+        op: string,
+        data?: Record<string, unknown>,
+        opts?: { timeoutMs?: number; onReply?: (d: Record<string, unknown>) => void },
+      ) => Promise<Record<string, unknown>>;
+    };
+
+    // 1) putFileStream: WS drops mid-upload, reconnect falls back to HTTP -> fast-fail with NOT_SUPPORTED
+    const putConn = new NodeConnection("http://127.0.0.1:18380", "tok", "auto", {}, 5000);
+    const putInt = putConn as unknown as StreamConnInternal;
+    let putWsAttempts = 0;
+    let putInitCalls = 0;
+    let putConnectCalls = 0;
+    const origPutConnect = putConn.connect.bind(putConn);
+    putConn.connect = async () => {
+      putConnectCalls += 1;
+      return origPutConnect();
+    };
+    putInt.openWebSocket = async () => {
+      putWsAttempts += 1;
+      if (putWsAttempts === 1) {
+        putInt.ws = { readyState: WebSocket.OPEN, close: () => {} };
+        putInt.wsSec = { reset: () => {} };
+        return;
+      }
+      throw new Error("ws upgrade blocked");
+    };
+    putInt.rpc = async (op, _data, opts) => {
+      if (op === "sys.info") return makeInfo();
+      if (op === "file.put.init") {
+        putInitCalls += 1;
+        const reply = {
+          stream_id: 1,
+          xfer_id: "xfer-put-1",
+          resume_id: "resume-put-1",
+          offset: 0,
+          chunk_size: 64,
+          segment_size: 128,
+          window: 4,
+        };
+        opts?.onReply?.(reply);
+        return reply;
+      }
+      throw new Error(`unexpected rpc ${op}`);
+    };
+    putInt.sendStreamFrame = () => {
+      // Simulate WS disconnect on first chunk while reconnect has not completed yet
+      putInt.ws = undefined;
+      putInt.wsSec = undefined;
+      putInt._activeTransport = undefined;
+      putInt.setStatus("connecting");
+      putInt.failAllPending("WebSocket closed (code=1006)");
+    };
+    putInt.sendControlEvent = () => {};
+
+    try {
+      await putConn.connect();
+      assert.equal(putConn.activeTransport, "ws");
+      putConnectCalls = 0;
+
+      await assert.rejects(
+        () =>
+          putConn.putFile(new Blob([new Uint8Array(128)]), {
+            remotePath: "/tmp/upload.bin",
+            timeoutMs: 50,
+          }),
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.NOT_SUPPORTED &&
+          /HTTP transport/.test(err.msg),
+      );
+      assert.equal(putInitCalls, 1);
+      assert.equal(putConnectCalls, 1);
+      assert.equal(putWsAttempts, 2);
+      assert.equal(putConn.status, "connected");
+      assert.equal(putConn.activeTransport, "http");
+    } finally {
+      putConn.disconnect();
+    }
+
+    // 2) getFileStream: WS drops mid-download and auto-reconnect already fell back to HTTP -> immediate NOT_SUPPORTED (0 connect calls)
+    const getConn = new NodeConnection("http://127.0.0.1:18380", "tok", "auto", {}, 5000);
+    const getInt = getConn as unknown as StreamConnInternal;
+    let getInitCalls = 0;
+    let getConnectCalls = 0;
+    const origGetConnect = getConn.connect.bind(getConn);
+    getConn.connect = async () => {
+      getConnectCalls += 1;
+      return origGetConnect();
+    };
+    getInt.openWebSocket = async () => {
+      getInt.ws = { readyState: WebSocket.OPEN, close: () => {} };
+      getInt.wsSec = { reset: () => {} };
+    };
+    getInt.rpc = async (op, _data, opts) => {
+      if (op === "sys.info") return makeInfo();
+      if (op === "file.get.init") {
+        getInitCalls += 1;
+        const reply = {
+          stream_id: 2,
+          xfer_id: "xfer-get-1",
+          offset: 0,
+          size: 128,
+          mtime_ms: 1000,
+          segment_size: 128,
+          ack_interval: 1,
+        };
+        opts?.onReply?.(reply);
+        queueMicrotask(() => {
+          // Simulate disconnect + completed HTTP fallback before resume loop waits
+          getInt.ws = undefined;
+          getInt.wsSec = undefined;
+          getInt._activeTransport = "http";
+          getInt._status = "connected";
+          getInt.failAllPending("WebSocket closed (code=1006)");
+        });
+        return reply;
+      }
+      throw new Error(`unexpected rpc ${op}`);
+    };
+    getInt.sendStreamFrame = () => {};
+    getInt.sendControlEvent = () => {};
+
+    try {
+      await getConn.connect();
+      assert.equal(getConn.activeTransport, "ws");
+      getConnectCalls = 0;
+
+      const t0 = Date.now();
+      await assert.rejects(
+        () =>
+          getConn.getFile({
+            remotePath: "/tmp/download.bin",
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.NOT_SUPPORTED &&
+          /HTTP transport/.test(err.msg),
+      );
+      const elapsedMs = Date.now() - t0;
+      assert.ok(elapsedMs < 500, `expected immediate fail-fast without backoff, took ${elapsedMs}ms`);
+      assert.equal(getInitCalls, 1);
+      assert.equal(getConnectCalls, 0);
+      assert.equal(getConn.status, "connected");
+      assert.equal(getConn.activeTransport, "http");
+    } finally {
+      getConn.disconnect();
+    }
+  });
+
   console.log(`All ${passed} unit tests passed.`);
 }
 

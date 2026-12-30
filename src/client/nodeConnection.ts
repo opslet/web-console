@@ -129,6 +129,7 @@ export class NodeConnection {
   private cancelConnectingWs?: () => void;
   private connectingPromise?: Promise<NodeInfo>;
   private connectEpoch = 0;
+  private reconnectGen = 0;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private heartbeatFailures = 0;
   private heartbeatInFlight = false;
@@ -195,8 +196,10 @@ export class NodeConnection {
           isAuthErr ? ErrorCode.UNAUTHORIZED : ErrorCode.INTERNAL_ERROR,
         );
         if (isAuthErr) {
-          this.setStatus("error", reason);
-        } else {
+          if (!this.manualClose) {
+            this.setStatus("error", reason);
+          }
+        } else if (!this.manualClose && this._status === "connected") {
           this.scheduleReconnect(reason);
         }
       },
@@ -247,6 +250,7 @@ export class NodeConnection {
   private scheduleReconnect(reason: string): void {
     if (this.manualClose) return;
     this.clearReconnectTimer();
+    this.connectEpoch += 1;
     const maxAttempts = 8;
     if (this.reconnectAttempts >= maxAttempts) {
       this._activeTransport = undefined;
@@ -264,12 +268,18 @@ export class NodeConnection {
       t("conn.reconnecting", { reason, sec: secText, attempt, max: maxAttempts }),
     );
 
-    const epoch = this.connectEpoch;
+    const gen = this.reconnectGen;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
-      if (this.manualClose || epoch !== this.connectEpoch) return;
-      void this.connectInternal(true).catch((err) => {
-        if (this.manualClose || epoch !== this.connectEpoch) return;
+      if (this.manualClose || gen !== this.reconnectGen || this.connectingPromise) return;
+      const p = this.connectInternal(true).finally(() => {
+        if (this.connectingPromise === p) {
+          this.connectingPromise = undefined;
+        }
+      });
+      this.connectingPromise = p;
+      void p.catch((err) => {
+        if (this.manualClose || gen !== this.reconnectGen) return;
         if (err instanceof OpsletError && err.code === ErrorCode.UNAUTHORIZED) {
           this.reconnectAttempts = 0;
           return;
@@ -351,6 +361,7 @@ export class NodeConnection {
     if (this.connectingPromise) {
       return this.connectingPromise;
     }
+    this.reconnectGen += 1;
     this.reconnectAttempts = 0;
     const p = this.connectInternal(false).finally(() => {
       if (this.connectingPromise === p) {
@@ -362,7 +373,7 @@ export class NodeConnection {
   }
 
   private async connectInternal(isAutoReconnect: boolean): Promise<NodeInfo> {
-    const epoch = isAutoReconnect ? this.connectEpoch : ++this.connectEpoch;
+    const epoch = ++this.connectEpoch;
     this.clearReconnectTimer();
     this.stopHeartbeat();
     this.cleanupSocketOnly();
@@ -818,7 +829,9 @@ export class NodeConnection {
 
   disconnect(): void {
     this.manualClose = true;
+    this.reconnectGen += 1;
     this.connectEpoch += 1;
+    this.connectingPromise = undefined;
     this.reconnectAttempts = 0;
     this.clearReconnectTimer();
     this.stopHeartbeat();
@@ -1171,6 +1184,15 @@ export class NodeConnection {
     if (signal?.aborted || this.manualClose) {
       throw new OpsletError(ErrorCode.INTERNAL_ERROR, "transfer cancelled by user");
     }
+    const throwIfFallenBackToHttp = () => {
+      if (this._status === "connected" && this._activeTransport === "http") {
+        throw new OpsletError(
+          ErrorCode.NOT_SUPPORTED,
+          "stream file transfer cannot resume after falling back to HTTP transport",
+        );
+      }
+    };
+    throwIfFallenBackToHttp();
     const baseDelay = Math.min(30000, 1000 * (1 << Math.min(Math.max(0, consecutiveFailures - 1), 5)));
     const delayMs = Math.max(50, Math.min(baseDelay, maxDelayMs));
     await new Promise<void>((resolve, reject) => {
@@ -1195,9 +1217,13 @@ export class NodeConnection {
     }
     if (this.connectingPromise) {
       await this.connectingPromise;
-    } else if (this._status !== "connected" || !this.isStreamReady()) {
-      await this.connect();
+    } else {
+      throwIfFallenBackToHttp();
+      if (this._status !== "connected" || !this.isStreamReady()) {
+        await this.connect();
+      }
     }
+    throwIfFallenBackToHttp();
     if (this._status !== "connected" || !this.isStreamReady()) {
       throw new OpsletError(
         ErrorCode.INTERNAL_ERROR,

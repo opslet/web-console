@@ -216,16 +216,18 @@ export class MqttChannel {
 
   private triggerRekey(): void {
     if (this.rekeyInFlight || !this.sec || this.sec.isHandshakeInFlight) return;
+    const client = this.client;
+    if (!client) return;
     const epoch = this.host.getConnectEpoch();
     this.rekeyInFlight = true;
     void this.performHandshake(epoch, false)
       .catch((err) => {
-        if (this.host.isConnectStale(epoch)) return;
+        if (this.host.isConnectStale(epoch) || this.client !== client) return;
         const msg = err instanceof Error && err.message ? err.message : String(err);
         this.host.onTransportFailed(msg, false);
       })
       .finally(() => {
-        if (epoch === this.host.getConnectEpoch()) {
+        if (epoch === this.host.getConnectEpoch() && this.client === client) {
           this.rekeyInFlight = false;
         }
       });
@@ -400,14 +402,16 @@ export class MqttChannel {
 
   private recoverSession(): Promise<void> {
     if (this._recoveryPromise) return this._recoveryPromise;
+    const client = this.client;
+    if (!client) return Promise.resolve();
     const epoch = this.host.getConnectEpoch();
     let run!: Promise<void>;
     run = (async () => {
       try {
         await this.performHandshake(epoch, true);
-        if (this.host.isConnectStale(epoch)) return;
+        if (this.host.isConnectStale(epoch) || this.client !== client) return;
         const raw = await this.host.rpc("sys.info", {});
-        if (this.host.isConnectStale(epoch)) return;
+        if (this.host.isConnectStale(epoch) || this.client !== client) return;
         const info = parseNodeInfo(raw);
         if (info.node_id !== this._nodeId) {
           throw new OpsletError(
@@ -418,7 +422,7 @@ export class MqttChannel {
         }
         this.host.onRecoveredInfo(info);
       } catch (err) {
-        if (this.host.isConnectStale(epoch)) return;
+        if (this.host.isConnectStale(epoch) || this.client !== client) return;
         const msg = err instanceof Error && err.message ? err.message : String(err);
         const isAuthErr = err instanceof OpsletError && err.code === ErrorCode.UNAUTHORIZED;
         this.host.onTransportFailed(msg, isAuthErr);
