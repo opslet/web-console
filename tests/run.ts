@@ -12,6 +12,7 @@ import {
   buildHttpBase,
   buildWsUrl,
   type ConfirmReloadResult,
+  extractRemoteFileName,
   getRemoteParentDir,
   isExplicitRemoteDirPath,
   joinRemotePath,
@@ -24,6 +25,7 @@ import {
   PwdStreamFilter,
   type ReloadResult,
   RemoteExecHandle,
+  type RestartResult,
   wrapScriptWithPwdTrap,
 } from "../src/client/nodeConnection.ts";
 import {
@@ -33,7 +35,18 @@ import {
   syncUploadPathForFiles,
   type UploadPathState,
 } from "../src/utils/uploadPath.ts";
-import { setLocale, t } from "../src/i18n/index.ts";
+import { en, type MessageKey } from "../src/i18n/en.ts";
+import {
+  detectBrowserLocale,
+  isSimplifiedChineseTag,
+  LOCALE_STORAGE_KEY,
+  resolveInitialLocale,
+  setLocale,
+  t,
+  toggleLocale,
+  useI18n,
+} from "../src/i18n/index.ts";
+import { zhCN } from "../src/i18n/zh-CN.ts";
 import {
   decodeFrameOne,
   encodeFrame,
@@ -120,6 +133,11 @@ import {
 } from "../src/stores/snippetStore.ts";
 import {
   dismissToast,
+  pushEscapeHandler,
+  requestConfirm,
+  requestTokenPrompt,
+  resolveConfirm,
+  resolveTokenPrompt,
   showToast,
   useUiStore,
 } from "../src/stores/uiStore.ts";
@@ -130,6 +148,7 @@ import {
   batchUploadFiles,
   connectingPromises,
   connections,
+  deleteFullLog,
   ensureRuntime,
   fullLogs,
   transferAborters,
@@ -145,6 +164,7 @@ import {
   clearCompletedTransfers,
   confirmNodeReload,
   connectNode,
+  connectNodeInteractive,
   disconnectNode,
   downloadFileFromNode,
   exportNodesJson,
@@ -165,6 +185,7 @@ import {
   refreshNodeInfo,
   reloadNode,
   removeNode,
+  restartNode,
   retryBatchTransferNode,
   runBatchCommand,
   runSessionCommand,
@@ -176,6 +197,8 @@ import {
   useNodeStore,
   type ExecHistoryRecord,
 } from "../src/stores/nodeStore.ts";
+import { parseAnsiText, stripAnsi } from "../src/utils/ansi.ts";
+import { formatBytes, formatEta, formatNodeStatus, formatTime } from "../src/utils/format.ts";
 import { parseAddNodeHash } from "../src/utils/urlPrefill.ts";
 
 let passed = 0;
@@ -714,70 +737,77 @@ async function main(): Promise<void> {
       totalBytes: 0,
       truncated: false,
     };
-    const unit = "中文测试🚀\n"; // 4*3 + 4 + 1 = 17 UTF-8 bytes
-    const chunk = unit.repeat(1000); // 17,000 bytes
-    for (let i = 0; i < 40; i += 1) {
-      appendSegment(rec, "stdout", chunk);
-    }
-    assert.equal(rec.truncated, true);
-    assert.equal(rec.totalBytes, 40 * 17000);
-    assert.ok(rec.displayBytes <= MAX_DISPLAY_BYTES);
-    const rendered = rec.segments.map((s) => s.text).join("");
-    assert.equal(Buffer.byteLength(rendered, "utf8"), rec.displayBytes);
-    // Ensure no unpaired UTF-16 surrogates introduced by trimming
-    for (let i = 0; i < rendered.length; i += 1) {
-      const code = rendered.charCodeAt(i);
-      if (code >= 0xd800 && code <= 0xdbff) {
-        const next = rendered.charCodeAt(i + 1);
-        assert.ok(next >= 0xdc00 && next <= 0xdfff, "unpaired high surrogate");
-        i += 1;
-      } else {
-        assert.ok(!(code >= 0xdc00 && code <= 0xdfff), "unpaired low surrogate");
+    const { nodes, selectedNodeId } = useNodeStore();
+    const prevSelectedId = selectedNodeId.value;
+    try {
+      const unit = "中文测试🚀\n"; // 4*3 + 4 + 1 = 17 UTF-8 bytes
+      const chunk = unit.repeat(1000); // 17,000 bytes
+      for (let i = 0; i < 40; i += 1) {
+        appendSegment(rec, "stdout", chunk);
       }
+      assert.equal(rec.truncated, true);
+      assert.equal(rec.totalBytes, 40 * 17000);
+      assert.ok(rec.displayBytes <= MAX_DISPLAY_BYTES);
+      const rendered = rec.segments.map((s) => s.text).join("");
+      assert.equal(Buffer.byteLength(rendered, "utf8"), rec.displayBytes);
+      // Ensure no unpaired UTF-16 surrogates introduced by trimming
+      for (let i = 0; i < rendered.length; i += 1) {
+        const code = rendered.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = rendered.charCodeAt(i + 1);
+          assert.ok(next >= 0xdc00 && next <= 0xdfff, "unpaired high surrogate");
+          i += 1;
+        } else {
+          assert.ok(!(code >= 0xdc00 && code <= 0xdfff), "unpaired low surrogate");
+        }
+      }
+      assert.equal(Buffer.byteLength(getFullExecLog(rec.id), "utf8"), 40 * 17000);
+
+      // Export token stripping & strict import validation
+      for (const existing of [...nodes.value]) {
+        removeNode(existing.id);
+      }
+      const n1 = addNode({
+        name: "Node-A",
+        group: "Edge",
+        endpoint: "http://127.0.0.1:8380",
+        token: "super-secret-token",
+        preferTransport: "auto",
+      });
+
+      const exportedNoToken = JSON.parse(exportNodesJson(false));
+      assert.equal(exportedNoToken.nodes.length, 1);
+      assert.equal(exportedNoToken.nodes[0].token, "");
+
+      const exportedWithToken = JSON.parse(exportNodesJson(true));
+      assert.equal(exportedWithToken.nodes[0].token, "super-secret-token");
+
+      // Malformed imports must throw and must NOT corrupt existing store state
+      const badPayloads = [
+        "null",
+        "{}",
+        '[{"endpoint":"http://127.0.0.1:8380","id":"__proto__"}]',
+        '[{"endpoint":"http://127.0.0.1:8380","id":"constructor"}]',
+        '[{"endpoint":"javascript:alert(1)"}]',
+        '[{"endpoint":"ftp://127.0.0.1:21"}]',
+        '[{"endpoint":"http://127.0.0.1:8380","token":123}]',
+        '[{"endpoint":"http://127.0.0.1:8380","preferTransport":"mqtt"}]',
+        '[[]]',
+        '[{"id":"dup","endpoint":"http://127.0.0.1:8380"},{"id":"dup","endpoint":"http://127.0.0.1:8381"}]',
+      ];
+      for (const bad of badPayloads) {
+        assert.throws(() => importNodesJson(bad, "replace"), `expected throw for ${bad}`);
+      }
+      assert.equal(nodes.value.length, 1);
+      assert.equal(nodes.value[0].id, n1.id);
+      assert.equal(nodes.value[0].token, "super-secret-token");
+    } finally {
+      deleteFullLog(rec.id);
+      for (const existing of [...nodes.value]) {
+        removeNode(existing.id);
+      }
+      selectedNodeId.value = prevSelectedId;
     }
-    assert.equal(Buffer.byteLength(getFullExecLog(rec.id), "utf8"), 40 * 17000);
-
-    // Export token stripping & strict import validation
-    const { nodes } = useNodeStore();
-    for (const existing of [...nodes.value]) {
-      removeNode(existing.id);
-    }
-    const n1 = addNode({
-      name: "Node-A",
-      group: "Edge",
-      endpoint: "http://127.0.0.1:8380",
-      token: "super-secret-token",
-      preferTransport: "auto",
-    });
-
-    const exportedNoToken = JSON.parse(exportNodesJson(false));
-    assert.equal(exportedNoToken.nodes.length, 1);
-    assert.equal(exportedNoToken.nodes[0].token, "");
-
-    const exportedWithToken = JSON.parse(exportNodesJson(true));
-    assert.equal(exportedWithToken.nodes[0].token, "super-secret-token");
-
-    // Malformed imports must throw and must NOT corrupt existing store state
-    const badPayloads = [
-      "null",
-      "{}",
-      '[{"endpoint":"http://127.0.0.1:8380","id":"__proto__"}]',
-      '[{"endpoint":"http://127.0.0.1:8380","id":"constructor"}]',
-      '[{"endpoint":"javascript:alert(1)"}]',
-      '[{"endpoint":"ftp://127.0.0.1:21"}]',
-      '[{"endpoint":"http://127.0.0.1:8380","token":123}]',
-      '[{"endpoint":"http://127.0.0.1:8380","preferTransport":"mqtt"}]',
-      '[[]]',
-      '[{"id":"dup","endpoint":"http://127.0.0.1:8380"},{"id":"dup","endpoint":"http://127.0.0.1:8381"}]',
-    ];
-    for (const bad of badPayloads) {
-      assert.throws(() => importNodesJson(bad, "replace"), `expected throw for ${bad}`);
-    }
-    assert.equal(nodes.value.length, 1);
-    assert.equal(nodes.value[0].id, n1.id);
-    assert.equal(nodes.value[0].token, "super-secret-token");
-
-    removeNode(n1.id);
   });
 
   await test("PwdStreamFilter strips __OPSLET_PWD__ across arbitrary chunk boundaries", () => {
@@ -1599,6 +1629,9 @@ async function main(): Promise<void> {
   await test("nodeStore mqtt credential redaction, export/import validation", () => {
     const g = globalThis as unknown as { localStorage?: unknown };
     const original = g.localStorage;
+    const prevLocale = useI18n().locale.value;
+    const { nodes, selectedNodeId } = useNodeStore();
+    const prevSelectedId = selectedNodeId.value;
     const map = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => map.get(k) ?? null,
@@ -1614,18 +1647,20 @@ async function main(): Promise<void> {
       configurable: true,
       writable: true,
     });
-    const created = addNode({
-      name: "mqtt-node",
-      endpoint: "ws://127.0.0.1:9001/mqtt",
-      token: "secret-token",
-      rememberToken: false,
-      preferTransport: "mqtt",
-      mqttNodeId: "router-01",
-      mqttPrefix: "opslet",
-      mqttUsername: "user1",
-      mqttPassword: "secret-pass",
-    });
+    let createdId: string | null = null;
     try {
+      const created = addNode({
+        name: "mqtt-node",
+        endpoint: "ws://127.0.0.1:9001/mqtt",
+        token: "secret-token",
+        rememberToken: false,
+        preferTransport: "mqtt",
+        mqttNodeId: "router-01",
+        mqttPrefix: "opslet",
+        mqttUsername: "user1",
+        mqttPassword: "secret-pass",
+      });
+      createdId = created.id;
       const rawPersisted = JSON.parse(map.get("opslet.nodes.v1") ?? "[]") as Array<
         Record<string, unknown>
       >;
@@ -1669,7 +1704,6 @@ async function main(): Promise<void> {
         "merge",
       );
       assert.equal(importRes.added, 1);
-      const { nodes } = useNodeStore();
       const imported = nodes.value.find((n) => n.id === "imp-mqtt-1");
       assert.ok(imported);
       assert.equal(imported.rememberToken, false);
@@ -1794,9 +1828,13 @@ async function main(): Promise<void> {
           ),
         /mqttPrefix/,
       );
-      removeNode("imp-mqtt-1");
     } finally {
-      removeNode(created.id);
+      removeNode("imp-mqtt-1");
+      if (createdId) {
+        removeNode(createdId);
+      }
+      selectedNodeId.value = prevSelectedId;
+      setLocale(prevLocale, false);
       if (original === undefined) {
         delete (globalThis as unknown as { localStorage?: unknown }).localStorage;
       } else {
@@ -7470,6 +7508,647 @@ async function main(): Promise<void> {
       for (const item of [...toasts.value]) {
         dismissToast(item.id);
       }
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
+  });
+
+  await test("i18n en/zh-CN key & placeholder parity, t() interpolation, and locale detection", () => {
+    const enKeys = Object.keys(en).sort() as MessageKey[];
+    const zhKeys = Object.keys(zhCN).sort() as MessageKey[];
+    assert.deepEqual(zhKeys, enKeys, "en and zh-CN must have identical key sets");
+
+    const extractPlaceholders = (tmpl: string): string[] =>
+      [...new Set([...tmpl.matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].sort();
+
+    for (const key of enKeys) {
+      assert.ok(en[key].trim().length > 0, `empty en value for ${key}`);
+      assert.ok(zhCN[key].trim().length > 0, `empty zh-CN value for ${key}`);
+      assert.deepEqual(
+        extractPlaceholders(zhCN[key]),
+        extractPlaceholders(en[key]),
+        `placeholder mismatch for i18n key ${key}`,
+      );
+    }
+
+    const { locale } = useI18n();
+    const prevLocale = locale.value;
+    const g = globalThis as unknown as {
+      localStorage?: unknown;
+      window?: unknown;
+      navigator?: unknown;
+    };
+    const origStorageDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, String(v)),
+        removeItem: (k: string) => void store.delete(k),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      setLocale("en", false);
+      assert.equal(t("eta.minSec", { m: 0, s: "05" }), "0m 05s left");
+      // Missing param keeps placeholder literal; inherited prototype keys are ignored
+      assert.equal(t("eta.minSec", { m: 3 }), "3m {s}s left");
+      assert.equal(
+        t("eta.sec", Object.create({ s: "leaked" }) as Record<string, string | number>),
+        "{s}s left",
+      );
+      assert.equal(t("snippets.errLimit", { max: 200 }), en["snippets.errLimit"].replace("{max}", "200"));
+      assert.equal(store.has(LOCALE_STORAGE_KEY), false);
+
+      toggleLocale();
+      assert.equal(locale.value, "zh-CN");
+      assert.equal(store.get(LOCALE_STORAGE_KEY), "zh-CN");
+      assert.equal(t("common.online"), zhCN["common.online"]);
+
+      toggleLocale();
+      assert.equal(locale.value, "en");
+      assert.equal(store.get(LOCALE_STORAGE_KEY), "en");
+
+      // Tag & browser locale detection
+      assert.equal(isSimplifiedChineseTag("zh-CN"), true);
+      assert.equal(isSimplifiedChineseTag("zh_sg"), true);
+      assert.equal(isSimplifiedChineseTag("zh-Hans-CN"), true);
+      assert.equal(isSimplifiedChineseTag("zh-TW"), false);
+      assert.equal(isSimplifiedChineseTag("en-US"), false);
+
+      assert.equal(detectBrowserLocale(["fr-FR", "zh-Hans", "en-US"]), "zh-CN");
+      assert.equal(detectBrowserLocale(["en-GB", "zh-CN"]), "en");
+      assert.equal(detectBrowserLocale(["ja-JP"], "zh_CN"), "zh-CN");
+      assert.equal(detectBrowserLocale(["de-DE"], "fr-FR"), "en");
+
+      // resolveInitialLocale: saved localStorage wins over navigator; invalid saved falls back
+      store.set(LOCALE_STORAGE_KEY, "zh-CN");
+      assert.equal(resolveInitialLocale(), "zh-CN");
+      store.set(LOCALE_STORAGE_KEY, "invalid-locale");
+      Object.defineProperty(globalThis, "window", {
+        value: {},
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, "navigator", {
+        value: { languages: ["zh-SG"], language: "en-US" },
+        configurable: true,
+        writable: true,
+      });
+      assert.equal(resolveInitialLocale(), "zh-CN");
+      store.set(LOCALE_STORAGE_KEY, "en");
+      assert.equal(resolveInitialLocale(), "en");
+    } finally {
+      setLocale(prevLocale, false);
+      if (origStorageDesc) {
+        Object.defineProperty(globalThis, "localStorage", origStorageDesc);
+      } else {
+        delete g.localStorage;
+      }
+      if (origWindowDesc) {
+        Object.defineProperty(globalThis, "window", origWindowDesc);
+      } else {
+        delete g.window;
+      }
+      if (origNavigatorDesc) {
+        Object.defineProperty(globalThis, "navigator", origNavigatorDesc);
+      } else {
+        delete g.navigator;
+      }
+    }
+  });
+
+  await test("shellUtils extractRemoteFileName and Windows path normalization edge cases", () => {
+    // extractRemoteFileName: POSIX, Windows drive, UNC, and root/empty fallbacks
+    assert.equal(extractRemoteFileName("/var/log/app.tar.gz"), "app.tar.gz");
+    assert.equal(extractRemoteFileName("/var/log/dir/"), "dir");
+    assert.equal(extractRemoteFileName("plain.bin"), "plain.bin");
+    assert.equal(extractRemoteFileName("/"), "download.bin");
+    assert.equal(extractRemoteFileName("   "), "download.bin");
+    assert.equal(extractRemoteFileName("C:\\Users\\alice\\report.pdf"), "report.pdf");
+    assert.equal(extractRemoteFileName("C:/Users/alice/report.pdf"), "report.pdf");
+    assert.equal(extractRemoteFileName("C:\\Users\\alice\\"), "alice");
+    assert.equal(extractRemoteFileName("C:"), "download.bin");
+    assert.equal(extractRemoteFileName("C:\\"), "download.bin");
+    assert.equal(extractRemoteFileName("C:/"), "download.bin");
+    assert.equal(extractRemoteFileName("\\\\server\\share\\dir\\pkg.zip"), "pkg.zip");
+    assert.equal(extractRemoteFileName("\\\\server\\share\\dir\\"), "dir");
+    assert.equal(extractRemoteFileName("\\\\server\\share"), "share");
+
+    // normalizeRemotePath: mixed separators, trailing slashes, root clamping, lowercase drives, UNC
+    assert.equal(
+      normalizeRemotePath("/tmp", "C:/Users\\alice\\../bob/./a.txt"),
+      "C:\\Users\\bob\\a.txt",
+    );
+    assert.equal(
+      normalizeRemotePath("/tmp", "C:\\Users/alice/a.txt"),
+      "C:\\Users\\alice\\a.txt",
+    );
+    assert.equal(normalizeRemotePath("/tmp", "C:\\Users\\alice\\\\\\"), "C:\\Users\\alice");
+    assert.equal(normalizeRemotePath("/tmp", "C:\\..\\..\\win"), "C:\\win");
+    assert.equal(normalizeRemotePath("/tmp", "C:/"), "C:/");
+    assert.equal(normalizeRemotePath("/tmp", "c:\\a\\..\\b"), "c:\\b");
+    assert.equal(normalizeRemotePath("C:", "work\\a.txt"), "C:\\work\\a.txt");
+    assert.equal(normalizeRemotePath("C:", "work/a.txt"), "C:/work/a.txt");
+    assert.equal(
+      normalizeRemotePath("/tmp", "\\\\server\\share\\dir\\"),
+      "\\\\server\\share\\dir",
+    );
+    assert.equal(
+      normalizeRemotePath("/tmp", "\\\\server/share/a/../b/"),
+      "\\\\server\\share\\b",
+    );
+    assert.equal(
+      normalizeRemotePath("/tmp", "\\\\server\\share\\..\\..\\x"),
+      "\\\\server\\share\\x",
+    );
+    assert.equal(normalizeRemotePath("/tmp", "\\\\server\\share\\"), "\\\\server\\share");
+  });
+
+  await test("utils/ansi SGR parsing/stripping and utils/format helpers", () => {
+    // stripAnsi: plain text, SGR, CSI cursor/erase, OSC BEL and OSC ST
+    assert.equal(stripAnsi("plain text"), "plain text");
+    assert.equal(stripAnsi("\x1b[31merr\x1b[0m \x1b[2K\x1b[?25lok"), "err ok");
+    assert.equal(stripAnsi("\x1b]0;my-title\x07hello\x1b]2;other\x1b\\world"), "helloworld");
+
+    // parseAnsiText: empty, plain, colors, styles, selective resets, 256/truecolor skip, non-SGR preservation
+    assert.deepEqual(parseAnsiText(""), []);
+    assert.deepEqual(parseAnsiText("plain"), [{ text: "plain", classes: [] }]);
+    assert.deepEqual(
+      parseAnsiText(
+        "\x1b[1;31;44mred\x1b[22;39;92;100mbright\x1b[2;4;7mfx\x1b[24;27;49mbase\x1b[mclear",
+      ),
+      [
+        { text: "red", classes: ["ansi-fg-31", "ansi-bg-44", "ansi-bold"] },
+        { text: "bright", classes: ["ansi-fg-92", "ansi-bg-100"] },
+        {
+          text: "fx",
+          classes: ["ansi-fg-92", "ansi-bg-100", "ansi-dim", "ansi-underline", "ansi-inverse"],
+        },
+        { text: "base", classes: ["ansi-fg-92", "ansi-dim"] },
+        { text: "clear", classes: [] },
+      ],
+    );
+    assert.deepEqual(
+      parseAnsiText("\x1b[38;5;196;1mbold\x1b[48;2;10;20;30;32mgreen\x1b[2K\x1b]0;t\x07keep\x1b[0m"),
+      [
+        { text: "bold", classes: ["ansi-bold"] },
+        { text: "green", classes: ["ansi-fg-32", "ansi-bold"] },
+        { text: "keep", classes: ["ansi-fg-32", "ansi-bold"] },
+      ],
+    );
+
+    // formatBytes & formatTime
+    assert.equal(formatBytes(undefined), "-");
+    assert.equal(formatBytes(Number.NaN), "-");
+    assert.equal(formatBytes(0), "0 B");
+    assert.equal(formatBytes(1023), "1023 B");
+    assert.equal(formatBytes(1024), "1.0 KB");
+    assert.equal(formatBytes(1536), "1.5 KB");
+    assert.equal(formatBytes(1024 * 1024), "1.00 MB");
+    assert.equal(formatBytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+
+    const sampleTs = Date.UTC(2026, 0, 1, 9, 5, 3);
+    const formattedTime = formatTime(sampleTs);
+    assert.ok(/^\d{2}:\d{2}:\d{2}$/.test(formattedTime));
+    assert.equal(formattedTime, new Date(sampleTs).toTimeString().slice(0, 8));
+
+    // formatEta & formatNodeStatus across locales
+    const prevLocale = useI18n().locale.value;
+    try {
+      for (const loc of ["en", "zh-CN"] as const) {
+        setLocale(loc, false);
+        assert.equal(formatEta(0, undefined, 100), "");
+        assert.equal(formatEta(0, 0, 100), "");
+        assert.equal(formatEta(0, 100, 0), "");
+        assert.equal(formatEta(100, 100, 10), t("eta.almostDone"));
+        assert.equal(formatEta(150, 100, 10), t("eta.almostDone"));
+        assert.equal(formatEta(0, 45, 1), t("eta.sec", { s: 45 }));
+        assert.equal(formatEta(0, 125, 1), t("eta.minSec", { m: 2, s: "05" }));
+        assert.equal(formatEta(0, 3660, 1), t("eta.hourMin", { h: 1, m: "01" }));
+
+        assert.equal(formatNodeStatus("connected"), t("common.online"));
+        assert.equal(formatNodeStatus("connecting"), t("common.connecting"));
+        assert.equal(formatNodeStatus("error"), t("common.error"));
+        assert.equal(formatNodeStatus("disconnected"), t("common.offline"));
+        assert.equal(formatNodeStatus(undefined), t("common.offline"));
+      }
+    } finally {
+      setLocale(prevLocale, false);
+    }
+  });
+
+  await test("uiStore LIFO Escape stack and concurrent confirm/token prompts", async () => {
+    const { confirmState, tokenPromptState } = useUiStore();
+    const g = globalThis as unknown as { window?: unknown };
+    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
+
+    type KeyHandler = (ev: KeyboardEvent) => void;
+    const keydownListeners: KeyHandler[] = [];
+    const fakeWindow = {
+      addEventListener(type: string, fn: KeyHandler) {
+        if (type === "keydown") keydownListeners.push(fn);
+      },
+      removeEventListener(type: string, fn: KeyHandler) {
+        if (type !== "keydown") return;
+        const idx = keydownListeners.indexOf(fn);
+        if (idx !== -1) keydownListeners.splice(idx, 1);
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      value: fakeWindow,
+      configurable: true,
+      writable: true,
+    });
+
+    const fireKey = (key: string): { prevented: boolean } => {
+      let prevented = false;
+      const ev = {
+        key,
+        preventDefault() {
+          prevented = true;
+        },
+      } as unknown as KeyboardEvent;
+      for (const fn of [...keydownListeners]) {
+        fn(ev);
+      }
+      return { prevented };
+    };
+
+    const pops: Array<() => void> = [];
+    try {
+      // 1) LIFO Escape stack: topmost wins, non-Escape ignored, re-push promotes without duplicate, unbinds when empty
+      const fired: string[] = [];
+      const h1 = () => fired.push("h1");
+      const h2 = () => fired.push("h2");
+      const pop1 = pushEscapeHandler(h1);
+      pops.push(pop1);
+      assert.equal(keydownListeners.length, 1);
+      const pop2 = pushEscapeHandler(h2);
+      pops.push(pop2);
+      assert.equal(keydownListeners.length, 1);
+
+      assert.equal(fireKey("Enter").prevented, false);
+      assert.deepEqual(fired, []);
+
+      assert.equal(fireKey("Escape").prevented, true);
+      assert.deepEqual(fired, ["h2"]);
+
+      // Re-pushing h1 promotes it above h2 without duplicating
+      const pop1Again = pushEscapeHandler(h1);
+      pops.push(pop1Again);
+      assert.equal(fireKey("Escape").prevented, true);
+      assert.deepEqual(fired, ["h2", "h1"]);
+
+      pop1Again();
+      assert.equal(keydownListeners.length, 1);
+      assert.equal(fireKey("Escape").prevented, true);
+      assert.deepEqual(fired, ["h2", "h1", "h2"]);
+
+      pop2();
+      assert.equal(keydownListeners.length, 0);
+      assert.equal(fireKey("Escape").prevented, false);
+      assert.deepEqual(fired, ["h2", "h1", "h2"]);
+
+      // 2) requestConfirm / resolveConfirm normal and concurrent superseding
+      const readConfirm = () => confirmState.value;
+      resolveConfirm(true); // idle no-op
+      assert.equal(readConfirm(), null);
+
+      const c1 = requestConfirm({ message: "Delete node?" });
+      assert.equal(readConfirm()?.message, "Delete node?");
+      assert.equal(readConfirm()?.danger, false);
+      const c2 = requestConfirm({
+        title: "Dangerous",
+        message: "Purge all?",
+        confirmLabel: "Purge",
+        danger: true,
+      });
+      assert.equal(await c1, false);
+      assert.equal(readConfirm()?.title, "Dangerous");
+      assert.equal(readConfirm()?.danger, true);
+      resolveConfirm(true);
+      assert.equal(readConfirm(), null);
+      assert.equal(await c2, true);
+
+      // 3) requestTokenPrompt / resolveTokenPrompt normal and concurrent superseding
+      const readTokenPrompt = () => tokenPromptState.value;
+      resolveTokenPrompt(null); // idle no-op
+      assert.equal(readTokenPrompt(), null);
+
+      const tp1 = requestTokenPrompt({ nodeName: "A", endpoint: "http://a" });
+      assert.equal(readTokenPrompt()?.needToken, true);
+      assert.equal(readTokenPrompt()?.showMqttPassword, false);
+      assert.equal(readTokenPrompt()?.defaultStorageMode, "memory");
+
+      const tp2 = requestTokenPrompt({
+        nodeName: "B",
+        endpoint: "wss://b/mqtt",
+        needToken: true,
+        showMqttPassword: true,
+        mqttUsername: "u",
+        defaultStorageMode: "local",
+      });
+      assert.equal(await tp1, null);
+      assert.equal(readTokenPrompt()?.nodeName, "B");
+      resolveTokenPrompt({ token: "tok-b", mqttPassword: "pw-b", storageMode: "local" });
+      assert.equal(readTokenPrompt(), null);
+      assert.deepEqual(await tp2, { token: "tok-b", mqttPassword: "pw-b", storageMode: "local" });
+    } finally {
+      for (const pop of pops) {
+        pop();
+      }
+      resolveConfirm(false);
+      resolveTokenPrompt(null);
+      if (origWindowDesc) {
+        Object.defineProperty(globalThis, "window", origWindowDesc);
+      } else {
+        delete g.window;
+      }
+    }
+  });
+
+  await test("nodeConn reloadNode, confirmNodeReload, connectNodeInteractive, and restartNode HTTP polling", async () => {
+    const { nodes, selectedNodeId } = useNodeStore();
+    const { tokenPromptState } = useUiStore();
+    const prevSelectedId = selectedNodeId.value;
+    const origConnect = NodeConnection.prototype.connect;
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+
+    const createdIds: string[] = [];
+    const activeTimers = new Map<number, { fn: () => void; delay: number }>();
+    const clearedTimers: number[] = [];
+    let nextTimerId = 1;
+
+    globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+      const handle = nextTimerId++;
+      activeTimers.set(handle, { fn, delay: Number(delay ?? 0) });
+      return handle as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      const handle = id as unknown as number;
+      if (activeTimers.delete(handle)) {
+        clearedTimers.push(handle);
+      }
+    }) as typeof clearTimeout;
+
+    const makeInfo = (hostname: string, version = "1.0.0"): NodeInfo => ({
+      node_id: hostname,
+      hostname,
+      os: "linux",
+      arch: "amd64",
+      version,
+      caps: [],
+      limits: { max_tasks: 8, max_xfers: 4, chunk_size: 65536, window: 4 },
+      uptime_sec: 12,
+      cwd: "/srv",
+      active_tasks: 0,
+      active_xfers: 0,
+    });
+
+    try {
+      // 1) reloadNode & confirmNodeReload: disconnected guard, confirm_timeout_sec=0 vs >0, and RPC errors
+      const n1 = addNode({
+        name: "Reload-Node",
+        endpoint: "http://127.0.0.1:18501",
+        token: "tok-rl",
+        preferTransport: "auto",
+      });
+      createdIds.push(n1.id);
+      const rt1 = getNodeRuntime(n1.id)!;
+
+      await assert.rejects(
+        reloadNode(n1.id),
+        (err: unknown) => err instanceof Error && err.message === t("overview.notConnected"),
+      );
+      await assert.rejects(
+        confirmNodeReload(n1.id),
+        (err: unknown) => err instanceof Error && err.message === t("overview.notConnected"),
+      );
+
+      let disconnectCalls = 0;
+      let reloadResp: ReloadResult = {
+        ok: true,
+        reloading: true,
+        config_path: "/etc/opslet-live.json",
+        confirm_timeout_sec: 0,
+        forced: false,
+        active_tasks: 0,
+        active_xfers: 0,
+      };
+      let reloadError: Error | null = null;
+      let confirmError: Error | null = null;
+      const fakeReloadConn = {
+        status: "connected",
+        reload: async () => {
+          if (reloadError) throw reloadError;
+          return reloadResp;
+        },
+        confirmReload: async (): Promise<ConfirmReloadResult> => {
+          if (confirmError) throw confirmError;
+          return { ok: true, confirmed: true, reload_count: 3 };
+        },
+        disconnect: () => {
+          disconnectCalls += 1;
+        },
+      } as unknown as NodeConnection;
+      connections.set(n1.id, fakeReloadConn);
+      rt1.status = "connected";
+
+      // confirm_timeout_sec === 0 keeps connection open and leaves deadline unset
+      const resImmediate = await reloadNode(n1.id);
+      assert.equal(resImmediate.config_path, "/etc/opslet-live.json");
+      assert.equal(rt1.reloadConfigPath, "/etc/opslet-live.json");
+      assert.equal(rt1.reloadConfirmDeadlineMs, undefined);
+      assert.equal(disconnectCalls, 0);
+      assert.equal(connections.get(n1.id), fakeReloadConn);
+
+      // RPC failure propagates without disconnecting or overwriting state
+      reloadError = new Error("reload failed");
+      await assert.rejects(reloadNode(n1.id), /reload failed/);
+      assert.equal(disconnectCalls, 0);
+      assert.equal(rt1.reloadConfigPath, "/etc/opslet-live.json");
+      reloadError = null;
+
+      // confirm_timeout_sec > 0 records deadline and disconnects
+      reloadResp = {
+        ok: true,
+        reloading: true,
+        config_path: "/etc/opslet-next.json",
+        confirm_timeout_sec: 45,
+        forced: false,
+        active_tasks: 0,
+        active_xfers: 0,
+      };
+      const beforeReload = Date.now();
+      const resPending = await reloadNode(n1.id, { confirmTimeoutSec: 45 });
+      const afterReload = Date.now();
+      assert.equal(resPending.confirm_timeout_sec, 45);
+      assert.equal(rt1.reloadConfigPath, "/etc/opslet-next.json");
+      assert.ok(
+        rt1.reloadConfirmDeadlineMs !== undefined &&
+          rt1.reloadConfirmDeadlineMs >= beforeReload + 45_000 &&
+          rt1.reloadConfirmDeadlineMs <= afterReload + 45_000,
+      );
+      assert.equal(disconnectCalls, 1);
+      assert.equal(connections.has(n1.id), false);
+      assert.equal(rt1.status, "disconnected");
+
+      // Reconnect -> confirmNodeReload RPC error keeps deadline; success clears it
+      connections.set(n1.id, fakeReloadConn);
+      rt1.status = "connected";
+      const deadlineBeforeConfirm = rt1.reloadConfirmDeadlineMs;
+      confirmError = new Error("confirm rejected");
+      await assert.rejects(confirmNodeReload(n1.id), /confirm rejected/);
+      assert.equal(rt1.reloadConfirmDeadlineMs, deadlineBeforeConfirm);
+      confirmError = null;
+
+      const confirmOk = await confirmNodeReload(n1.id);
+      assert.equal(confirmOk.confirmed, true);
+      assert.equal(confirmOk.reload_count, 3);
+      assert.equal(rt1.reloadConfirmDeadlineMs, undefined);
+
+      // 2) connectNodeInteractive: missing node, cancel prompt, MQTT credential submit, and node deleted mid-prompt
+      let connectCalls = 0;
+      NodeConnection.prototype.connect = async function (this: NodeConnection): Promise<NodeInfo> {
+        connectCalls += 1;
+        return makeInfo("interactive-host");
+      };
+
+      assert.equal(await connectNodeInteractive("non-existent-id"), null);
+
+      const mqttMissing = addNode({
+        name: "MQTT-Interactive",
+        endpoint: "wss://broker.example.com:8084/mqtt",
+        token: "",
+        preferTransport: "mqtt",
+        mqttNodeId: "dev-1",
+        mqttUsername: "ops",
+        mqttPassword: "",
+      });
+      createdIds.push(mqttMissing.id);
+
+      // Cancel prompt -> returns null without connecting
+      const cancelP = connectNodeInteractive(mqttMissing.id);
+      assert.equal(tokenPromptState.value?.needToken, true);
+      assert.equal(tokenPromptState.value?.showMqttPassword, true);
+      resolveTokenPrompt(null);
+      assert.equal(await cancelP, null);
+      assert.equal(connectCalls, 0);
+
+      // Accept prompt -> updates token/mqttPassword/storageMode and connects
+      const acceptP = connectNodeInteractive(mqttMissing.id);
+      assert.equal(tokenPromptState.value?.nodeName, "MQTT-Interactive");
+      resolveTokenPrompt({ token: "prompted-tok", mqttPassword: "prompted-pw", storageMode: "local" });
+      const info = await acceptP;
+      assert.equal(info?.hostname, "interactive-host");
+      assert.equal(connectCalls, 1);
+      const savedMqtt = nodes.value.find((n) => n.id === mqttMissing.id)!;
+      assert.equal(savedMqtt.token, "prompted-tok");
+      assert.equal(savedMqtt.mqttPassword, "prompted-pw");
+      assert.equal(savedMqtt.tokenStorage, "local");
+      assert.equal(savedMqtt.rememberToken, true);
+
+      // Node deleted while prompt is open -> returns null and does not connect
+      const doomed = addNode({
+        name: "Doomed-Interactive",
+        endpoint: "http://127.0.0.1:18502",
+        token: "",
+        preferTransport: "auto",
+      });
+      createdIds.push(doomed.id);
+      const doomedP = connectNodeInteractive(doomed.id);
+      assert.equal(tokenPromptState.value?.nodeName, "Doomed-Interactive");
+      removeNode(doomed.id);
+      resolveTokenPrompt({ token: "late-tok", storageMode: "memory" });
+      assert.equal(await doomedP, null);
+      assert.equal(connectCalls, 1);
+      assert.equal(getNodeRuntime(doomed.id), undefined);
+
+      // 3) restartNode: guards + HTTP post-restart refresh poll retry, success, and disconnect cancellation
+      await assert.rejects(restartNode("missing-node"), /node not found/);
+      disconnectNode(n1.id);
+      await assert.rejects(
+        restartNode(n1.id),
+        (err: unknown) => err instanceof Error && err.message === t("overview.notConnected"),
+      );
+
+      let fetchAttempt = 0;
+      const httpRestartConn = {
+        status: "connected",
+        activeTransport: "http",
+        restart: async (): Promise<RestartResult> => ({
+          ok: true,
+          restarting: true,
+          mode: "exec",
+          executable: "/usr/local/bin/opslet",
+          active_tasks: 0,
+          active_xfers: 0,
+          forced: false,
+        }),
+        fetchInfo: async (): Promise<NodeInfo> => {
+          fetchAttempt += 1;
+          if (fetchAttempt === 1) {
+            throw new Error("still restarting");
+          }
+          return makeInfo("restarted-host", "2.0.0");
+        },
+        disconnect: () => {},
+      } as unknown as NodeConnection;
+      connections.set(n1.id, httpRestartConn);
+      rt1.status = "connected";
+      rt1.error = "old-error";
+
+      activeTimers.clear();
+      clearedTimers.length = 0;
+      const restartRes = await restartNode(n1.id, { force: true });
+      assert.equal(restartRes.restarting, true);
+      assert.equal(activeTimers.size, 1);
+      const [hPoll1, poll1] = [...activeTimers.entries()][0]!;
+      assert.equal(poll1.delay, 1500);
+
+      // First poll fails -> schedules retry timer
+      activeTimers.delete(hPoll1);
+      poll1.fn();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(fetchAttempt, 1);
+      assert.equal(activeTimers.size, 1);
+
+      // Second poll succeeds -> updates rt.info, clears rt.error, and stops polling
+      const [hPoll2, poll2] = [...activeTimers.entries()][0]!;
+      activeTimers.delete(hPoll2);
+      poll2.fn();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(fetchAttempt, 2);
+      assert.equal(rt1.info?.version, "2.0.0");
+      assert.equal(rt1.error, undefined);
+      assert.equal(activeTimers.size, 0);
+
+      // Trigger another restart and verify disconnectNode cancels the pending poll timer cleanly
+      await restartNode(n1.id);
+      assert.equal(activeTimers.size, 1);
+      const [hCancel] = [...activeTimers.keys()];
+      disconnectNode(n1.id);
+      assert.equal(activeTimers.size, 0);
+      assert.ok(clearedTimers.includes(hCancel!));
+    } finally {
+      NodeConnection.prototype.connect = origConnect;
+      resolveTokenPrompt(null);
+      for (const id of createdIds) {
+        disconnectNode(id);
+        connectingPromises.delete(id);
+        connections.delete(id);
+        removeNode(id);
+      }
+      selectedNodeId.value = prevSelectedId;
       globalThis.setTimeout = origSetTimeout;
       globalThis.clearTimeout = origClearTimeout;
     }
