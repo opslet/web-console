@@ -192,7 +192,7 @@ function validateFrameFields(
   if (ver !== PROTO_VER) {
     throw new ProtocolError(`unsupported frame version: ${ver}`);
   }
-  if (!Number.isInteger(flags) || flags < 0 || (flags & ~FLAG_MASK) !== 0) {
+  if (!Number.isInteger(flags) || flags < 0 || flags > FLAG_MASK || (flags & ~FLAG_MASK) !== 0) {
     throw new ProtocolError(`unknown frame flags: 0x${flags.toString(16)}`);
   }
   if (!Number.isInteger(kind) || kind < StreamKind.STDOUT || kind > StreamKind.FILE_ACK) {
@@ -401,7 +401,11 @@ function validateEnvelope(env: unknown): Envelope {
   if (typeof obj.op !== "string" || !isValidOp(obj.op)) {
     throw new ProtocolError(`invalid envelope op: ${String(obj.op)}`);
   }
-  if (obj.ts !== undefined && (typeof obj.ts !== "number" || !Number.isInteger(obj.ts))) {
+  if (
+    obj.ts !== undefined &&
+    obj.ts !== null &&
+    (typeof obj.ts !== "number" || !Number.isInteger(obj.ts))
+  ) {
     throw new ProtocolError("envelope.ts must be an integer");
   }
   if (
@@ -415,12 +419,20 @@ function validateEnvelope(env: unknown): Envelope {
     if (obj.type !== "resp") {
       throw new ProtocolError("envelope.err is only allowed on resp envelopes");
     }
+    if (obj.data !== undefined && obj.data !== null) {
+      throw new ProtocolError("envelope.data and envelope.err are mutually exclusive");
+    }
     if (typeof obj.err !== "object" || Array.isArray(obj.err)) {
       throw new ProtocolError("envelope.err must be a JSON object");
     }
     const errObj = obj.err as Record<string, unknown>;
-    if (typeof errObj.code !== "number" || !Number.isInteger(errObj.code) || errObj.code <= 0) {
-      throw new ProtocolError("envelope.err.code must be a positive integer");
+    if (
+      typeof errObj.code !== "number" ||
+      !Number.isInteger(errObj.code) ||
+      errObj.code <= 0 ||
+      errObj.code > 0x7fffffff
+    ) {
+      throw new ProtocolError("envelope.err.code must be a positive 32-bit integer");
     }
     if (typeof errObj.msg !== "string") {
       throw new ProtocolError("envelope.err.msg must be a string");
@@ -431,7 +443,7 @@ function validateEnvelope(env: unknown): Envelope {
     id: obj.id,
     type: obj.type,
     op: obj.op,
-    ts: obj.ts as number | undefined,
+    ts: (obj.ts ?? undefined) as number | undefined,
     data: (obj.data ?? undefined) as Record<string, unknown> | undefined,
     err: (obj.err ?? undefined) as EnvelopeError | undefined,
   };

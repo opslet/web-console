@@ -29,6 +29,7 @@ import {
   ErrorCode,
   FLAG_ACK,
   FLAG_EOF,
+  FLAG_ERR,
   FrameDecoder,
   makeReqEnvelope,
   MAX_FRAME_PAYLOAD,
@@ -442,6 +443,102 @@ async function main(): Promise<void> {
     const list = fdec.feed(sub);
     assert.equal(list.length, 1);
     assert.equal(Buffer.from(list[0].payload).toString("utf8"), "偏移测试");
+
+    // Resp envelope mutual exclusion (data + err), err.code int32 bound, and ts: null normalization
+    assert.throws(
+      () =>
+        parseEnvelope(
+          '{"v":1,"id":"r1","type":"resp","op":"sys.info","data":{"ok":true},"err":{"code":4000,"msg":"bad"}}',
+        ),
+      ProtocolError,
+    );
+    assert.throws(
+      () =>
+        serializeEnvelope({
+          v: 1,
+          id: "r1",
+          type: "resp",
+          op: "sys.info",
+          data: { ok: true },
+          err: { code: 4000, msg: "bad" },
+        }),
+      ProtocolError,
+    );
+    const respWithNullData = parseEnvelope(
+      '{"v":1,"id":"r2","type":"resp","op":"sys.info","data":null,"err":{"code":2147483647,"msg":"max"}}',
+    );
+    assert.equal(respWithNullData.data, undefined);
+    assert.deepEqual(respWithNullData.err, { code: 0x7fffffff, msg: "max" });
+    const respWithNullErr = parseEnvelope(
+      '{"v":1,"id":"r3","type":"resp","op":"sys.info","data":{"ok":1},"err":null,"ts":null}',
+    );
+    assert.equal(respWithNullErr.err, undefined);
+    assert.equal(respWithNullErr.ts, undefined);
+    assert.deepEqual(respWithNullErr.data, { ok: 1 });
+    assert.equal(
+      serializeEnvelope({
+        v: 1,
+        id: "r3",
+        type: "resp",
+        op: "sys.info",
+        ts: null as unknown as number,
+        data: { ok: 1 },
+      }),
+      '{"v":1,"id":"r3","type":"resp","op":"sys.info","data":{"ok":1}}',
+    );
+    assert.throws(
+      () =>
+        parseEnvelope(
+          '{"v":1,"id":"r4","type":"resp","op":"sys.info","err":{"code":2147483648,"msg":"overflow"}}',
+        ),
+      ProtocolError,
+    );
+    assert.throws(
+      () =>
+        serializeEnvelope({
+          v: 1,
+          id: "r4",
+          type: "resp",
+          op: "sys.info",
+          err: { code: 0x80000000, msg: "overflow" },
+        }),
+      ProtocolError,
+    );
+
+    // Frame flags upper-bound & negative/overflow rejection (JS 32-bit bitwise truncation guard)
+    const flagMask = FLAG_EOF | FLAG_ACK | FLAG_ERR;
+    for (const badFlags of [0x100000001, 0x100000000, -1, flagMask + 1]) {
+      assert.throws(
+        () =>
+          encodeFrame({
+            kind: StreamKind.STDOUT,
+            flags: badFlags,
+            streamId: 1,
+            seq: 0,
+            payload: new Uint8Array(0),
+          }),
+        ProtocolError,
+      );
+      assert.throws(
+        () =>
+          encodeFrameHeader({
+            kind: StreamKind.STDOUT,
+            flags: badFlags,
+            streamId: 1,
+            seq: 0,
+          }),
+        ProtocolError,
+      );
+    }
+    const maxFlagFrame = decodeFrameOne(
+      encodeFrame({
+        kind: StreamKind.STDOUT,
+        flags: flagMask,
+        streamId: 1,
+        seq: 0,
+      }),
+    );
+    assert.equal(maxFlagFrame.flags, flagMask);
   });
 
   await test("RemoteExecHandle cross-frame Chinese UTF-8 + PwdStreamFilter & HTTP ring overflow", async () => {
