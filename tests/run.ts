@@ -12,6 +12,9 @@ import {
   buildHttpBase,
   buildWsUrl,
   type ConfirmReloadResult,
+  getRemoteParentDir,
+  isExplicitRemoteDirPath,
+  joinRemotePath,
   NodeConnection,
   type NodeInfo,
   normalizeRemotePath,
@@ -23,6 +26,13 @@ import {
   RemoteExecHandle,
   wrapScriptWithPwdTrap,
 } from "../src/client/nodeConnection.ts";
+import {
+  applyUploadPickedPath,
+  resolveBatchUploadTargetPath,
+  resolveSingleNodeUploadPath,
+  syncUploadPathForFiles,
+  type UploadPathState,
+} from "../src/utils/uploadPath.ts";
 import { setLocale, t } from "../src/i18n/index.ts";
 import {
   decodeFrameOne,

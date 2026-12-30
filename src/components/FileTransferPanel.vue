@@ -6,6 +6,7 @@ import { computed, markRaw, reactive, ref, watch } from "vue";
 import {
   extractRemoteFileName,
   type FileSink,
+  joinRemotePath,
   normalizeRemotePath,
   parseOctalMode,
   pickFileSystemSink,
@@ -34,11 +35,19 @@ import {
 import { copyToClipboard, showToast } from "../stores/uiStore.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
 import { formatBytes, formatEta, formatNodeStatus, formatTime } from "../utils/format.ts";
+import {
+  applyUploadPickedPath,
+  resolveBatchUploadTargetPath,
+  resolveSingleNodeUploadPath,
+  syncUploadPathForFiles,
+  type UploadPathMeta,
+} from "../utils/uploadPath.ts";
 import RemotePathPickerModal from "./RemotePathPickerModal.vue";
 
 interface NodeTransferDraft {
   files: File[];
   uploadRemotePath: string;
+  uploadPathMeta: UploadPathMeta;
   uploadModeText: string;
   uploadOverwrite: boolean;
   uploadTransport: TransportPreference;
@@ -70,6 +79,7 @@ function ensureDraft(nodeId: string): NodeTransferDraft {
     drafts[nodeId] = {
       files: [],
       uploadRemotePath: "",
+      uploadPathMeta: { kind: "manual" },
       uploadModeText: "0644",
       uploadOverwrite: true,
       uploadTransport: "auto",
@@ -117,12 +127,18 @@ const hasCompletedTransfers = computed(() =>
   Boolean(selectedRuntime.value?.transfers.some((t) => !isTransferActive(t))),
 );
 
-const resolvedUploadPath = computed(() => {
+const uploadPathResolution = computed(() => {
+  const draft = activeDraft.value;
+  if (!draft) return { rawForDisplay: "", resolved: "" };
   const cwd = selectedRuntime.value?.cwd || "/";
-  const raw = activeDraft.value?.uploadRemotePath.trim() ?? "";
-  if (!raw) return "";
-  return normalizeRemotePath(cwd, raw);
+  return resolveSingleNodeUploadPath(
+    { path: draft.uploadRemotePath, meta: draft.uploadPathMeta },
+    draft.files.map((f) => f.name),
+    cwd,
+  );
 });
+
+const resolvedUploadPath = computed(() => uploadPathResolution.value.resolved);
 
 const resolvedDownloadPath = computed(() => {
   const cwd = selectedRuntime.value?.cwd || "/";
@@ -149,11 +165,16 @@ function handlePickedPath(payload: { path: string; isDir: boolean }): void {
   if (!draft) return;
   if (pickerMode.value === "file") {
     draft.downloadRemotePath = payload.path;
-  } else if (payload.isDir && draft.files.length === 1) {
-    draft.uploadRemotePath = normalizeRemotePath(payload.path, draft.files[0].name);
-  } else {
-    draft.uploadRemotePath = payload.path;
+    return;
   }
+  const cwd = selectedRuntime.value?.cwd || "/";
+  const next = applyUploadPickedPath(
+    payload,
+    draft.files.map((f) => f.name),
+    cwd,
+  );
+  draft.uploadRemotePath = next.path;
+  draft.uploadPathMeta = next.meta;
 }
 
 function formatSpeed(bps: number): string {
@@ -187,22 +208,36 @@ function pickFiles(fileList: FileList | File[]): void {
   if (!draft) return;
   const arr = Array.from(fileList).map((f) => markRaw(f));
   if (arr.length === 0) return;
+  const prevCount = draft.files.length;
   draft.files = arr;
   draft.uploadError = "";
-  const cwd = selectedRuntime.value?.cwd || "/tmp";
-  if (arr.length === 1) {
-    if (!draft.uploadRemotePath.trim()) {
-      draft.uploadRemotePath = normalizeRemotePath(cwd, arr[0].name);
-    }
-  } else if (!draft.uploadRemotePath.trim()) {
-    draft.uploadRemotePath = cwd;
-  }
+  const cwd = selectedRuntime.value?.cwd || "/";
+  const defaultDir = selectedRuntime.value?.cwd || "/tmp";
+  const next = syncUploadPathForFiles(
+    { path: draft.uploadRemotePath, meta: draft.uploadPathMeta },
+    prevCount,
+    arr.map((f) => f.name),
+    { cwd, defaultDir, allowDefaultFill: true },
+  );
+  draft.uploadRemotePath = next.path;
+  draft.uploadPathMeta = next.meta;
 }
 
 function removePickedFile(index: number): void {
   const draft = activeDraft.value;
   if (!draft) return;
+  const prevCount = draft.files.length;
   draft.files.splice(index, 1);
+  const cwd = selectedRuntime.value?.cwd || "/";
+  const defaultDir = selectedRuntime.value?.cwd || "/tmp";
+  const next = syncUploadPathForFiles(
+    { path: draft.uploadRemotePath, meta: draft.uploadPathMeta },
+    prevCount,
+    draft.files.map((f) => f.name),
+    { cwd, defaultDir, allowDefaultFill: false },
+  );
+  draft.uploadRemotePath = next.path;
+  draft.uploadPathMeta = next.meta;
 }
 
 function handleFileInput(ev: Event): void {
@@ -241,6 +276,7 @@ async function handleUpload(): Promise<void> {
     return;
   }
 
+  const cwd = selectedRuntime.value?.cwd || "/";
   const filesToSend = [...draft.files];
   const transportOverride =
     isMqttNode.value || draft.uploadTransport === "auto" ? undefined : draft.uploadTransport;
@@ -251,7 +287,7 @@ async function handleUpload(): Promise<void> {
       if (!nodes.value.some((n) => n.id === nodeId)) break;
       const file = filesToSend[i];
       const targetPath =
-        filesToSend.length > 1 ? normalizeRemotePath(targetBase, file.name) : targetBase;
+        filesToSend.length > 1 ? joinRemotePath(targetBase, file.name, cwd) : targetBase;
       const rec = await uploadFileToNode(nodeId, file, {
         remotePath: targetPath,
         mode: modeDec,
@@ -363,6 +399,7 @@ const batchFile = ref<File | null>(null);
 const batchFileInputEl = ref<HTMLInputElement | null>(null);
 const batchDragging = ref(false);
 const batchRemotePath = ref("");
+const batchPathMeta = ref<UploadPathMeta>({ kind: "manual" });
 const batchModeText = ref("0644");
 const batchOverwrite = ref(true);
 const batchError = ref("");
@@ -381,11 +418,17 @@ const checkedNodeObjects = computed(() =>
 );
 
 function pickBatchFile(file: File): void {
+  const prevCount = batchFile.value ? 1 : 0;
   batchFile.value = markRaw(file);
   batchError.value = "";
-  if (!batchRemotePath.value.trim()) {
-    batchRemotePath.value = `/tmp/${file.name}`;
-  }
+  const next = syncUploadPathForFiles(
+    { path: batchRemotePath.value, meta: batchPathMeta.value },
+    prevCount,
+    [file.name],
+    { cwd: "/", defaultDir: "/tmp", allowDefaultFill: true },
+  );
+  batchRemotePath.value = next.path;
+  batchPathMeta.value = next.meta;
 }
 
 function handleBatchFileInput(ev: Event): void {
@@ -414,7 +457,10 @@ function selectGroupForBatch(group: string): void {
 async function handleBatchUpload(): Promise<void> {
   if (batchUploading.value || !batchFile.value || checkedNodeIds.value.length === 0) return;
   batchError.value = "";
-  const target = batchRemotePath.value.trim();
+  const target = resolveBatchUploadTargetPath(
+    { path: batchRemotePath.value, meta: batchPathMeta.value },
+    batchFile.value.name,
+  );
   if (!target) {
     batchError.value = t("files.errBatchPath");
     return;
@@ -560,7 +606,7 @@ const batchTransferSummaryMap = computed(() => {
                 </button>
               </div>
               <div
-                v-if="activeDraft.uploadRemotePath.trim() && resolvedUploadPath !== activeDraft.uploadRemotePath.trim()"
+                v-if="uploadPathResolution.rawForDisplay && resolvedUploadPath !== uploadPathResolution.rawForDisplay"
                 style="font-size: 11px; color: var(--text-muted); margin-top: 3px"
               >
                 {{ t("files.resolvedPath") }}<span class="mono">{{ resolvedUploadPath }}</span>
@@ -599,7 +645,7 @@ const batchTransferSummaryMap = computed(() => {
               </label>
               <button
                 class="btn btn-primary"
-                :disabled="uploading || activeDraft.files.length === 0 || !activeDraft.uploadRemotePath.trim()"
+                :disabled="uploading || activeDraft.files.length === 0 || !resolvedUploadPath"
                 @click="handleUpload"
               >
                 {{

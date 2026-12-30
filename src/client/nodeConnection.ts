@@ -87,6 +87,9 @@ export {
 } from "./types.ts";
 export {
   extractRemoteFileName,
+  getRemoteParentDir,
+  isExplicitRemoteDirPath,
+  joinRemotePath,
   type LocalEnvCommand,
   normalizeRemotePath,
   parseLocalEnvCommand,

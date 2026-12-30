@@ -277,6 +277,15 @@ function isWindowsUncPath(p: string): boolean {
   return /^\\\\[^\\/]+[\\/][^\\/]+/.test(p);
 }
 
+function isWindowsRemoteContext(remotePath: string, baseCwd = ""): boolean {
+  return (
+    isWindowsDriveAbs(remotePath) ||
+    isWindowsUncPath(remotePath) ||
+    isWindowsDriveBase(baseCwd) ||
+    isWindowsUncPath(baseCwd)
+  );
+}
+
 function normalizePathSegments(rest: string, isWindows: boolean): string[] {
   const parts = rest.split(isWindows ? /[\\/]+/ : /\/+/);
   const stack: string[] = [];
@@ -396,6 +405,92 @@ export function normalizeRemotePath(baseCwd: string, targetPath: string): string
   const combined = `${(base || "/").replace(/\/+$/, "")}/${raw}`;
   const stack = normalizePathSegments(combined, false);
   return `/${stack.join("/")}`;
+}
+
+export function isExplicitRemoteDirPath(remotePath: string, baseCwd = ""): boolean {
+  if (!remotePath) return false;
+  if (isWindowsRemoteContext(remotePath, baseCwd)) {
+    if (/[\\/]$/.test(remotePath)) return true;
+    if (/^[A-Za-z]:$/.test(remotePath)) return true;
+    if (/^\\\\[^\\/]+[\\/][^\\/]+$/.test(remotePath)) return true;
+    return /(?:^|[\\/]|^[A-Za-z]:)\.\.?$/.test(remotePath);
+  }
+  if (remotePath.endsWith("/")) return true;
+  return /(?:^|\/)\.\.?$/.test(remotePath);
+}
+
+export function joinRemotePath(dirPath: string, fileName: string, baseCwd = ""): string {
+  if (!fileName) return dirPath;
+  if (!dirPath) return fileName;
+
+  if (isWindowsRemoteContext(dirPath, baseCwd)) {
+    if (/^[A-Za-z]:$/.test(dirPath)) {
+      return `${dirPath}${fileName}`;
+    }
+    const sep = dirPath.includes("\\")
+      ? "\\"
+      : dirPath.includes("/")
+        ? "/"
+        : baseCwd.includes("\\")
+          ? "\\"
+          : baseCwd.includes("/")
+            ? "/"
+            : "\\";
+    if (/^[A-Za-z]:[\\/]+$/.test(dirPath)) {
+      return `${dirPath.slice(0, 2)}${sep}${fileName}`;
+    }
+    if (/^[\\/]+$/.test(dirPath)) {
+      return `${sep}${fileName}`;
+    }
+    const base = dirPath.replace(/[\\/]+$/, "");
+    return `${base}${sep}${fileName}`;
+  }
+
+  if (/^\/+$/.test(dirPath)) {
+    return `/${fileName}`;
+  }
+  const base = dirPath.replace(/\/+$/, "");
+  return `${base}/${fileName}`;
+}
+
+export function getRemoteParentDir(remotePath: string, baseCwd = ""): string {
+  if (!remotePath) return baseCwd || "/";
+
+  if (isWindowsRemoteContext(remotePath, baseCwd)) {
+    if (isWindowsDriveAbs(remotePath)) {
+      const drive = remotePath.slice(0, 2);
+      const sep = remotePath.includes("\\") ? "\\" : remotePath.includes("/") ? "/" : "\\";
+      const rest = remotePath.slice(2).replace(/[\\/]+$/, "");
+      const idx = Math.max(rest.lastIndexOf("\\"), rest.lastIndexOf("/"));
+      if (idx <= 0) return `${drive}${sep}`;
+      return `${drive}${rest.slice(0, idx)}`;
+    }
+    if (isWindowsUncPath(remotePath)) {
+      const parts = remotePath.slice(2).split(/[\\/]+/).filter(Boolean);
+      const prefix = `\\\\${parts[0]}\\${parts[1]}`;
+      if (parts.length <= 3) return prefix;
+      return `${prefix}\\${parts.slice(2, -1).join("\\")}`;
+    }
+    if (isWindowsDriveRelative(remotePath)) {
+      const drive = remotePath.slice(0, 2);
+      const rest = remotePath.slice(2).replace(/[\\/]+$/, "");
+      const idx = Math.max(rest.lastIndexOf("\\"), rest.lastIndexOf("/"));
+      if (idx < 0) return drive;
+      return `${drive}${rest.slice(0, idx)}`;
+    }
+    const trimmed = remotePath.replace(/[\\/]+$/, "");
+    const idx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+    if (idx < 0) return baseCwd || ".";
+    if (idx === 0) return trimmed[0];
+    return trimmed.slice(0, idx);
+  }
+
+  const trimmed = remotePath.replace(/\/+$/, "");
+  if (!trimmed) return "/";
+  const idx = trimmed.lastIndexOf("/");
+  if (idx < 0) return baseCwd || ".";
+  if (idx === 0) return "/";
+  return trimmed.slice(0, idx);
 }
 
 export function extractRemoteFileName(remotePath: string): string {
