@@ -140,7 +140,7 @@ export async function putFileStream(
             ackTimeoutMs: opts.timeoutMs ?? 30000,
             sendEvent: (op, evData) => ctx.sendControlEvent(op, evData),
           });
-          ctx.mux.streamSenders.set(sid, sender);
+          ctx.mux.registerSender(sid, sender);
           ctx.mux.flushEarly(sid);
         },
       });
@@ -189,8 +189,7 @@ export async function putFileStream(
       }
     } finally {
       if (sender) {
-        ctx.mux.streamSenders.delete(sender.streamId);
-        ctx.mux.clearEarly(sender.streamId);
+        ctx.mux.closeStream(sender.streamId);
       }
     }
   }
@@ -303,14 +302,14 @@ export async function getFileStream(
                 "file.get.init",
               );
               sendAbortByIds(xferId, sid, offErr.message);
-              ctx.mux.clearEarly(sid);
+              ctx.mux.closeStream(sid);
               throw offErr;
             }
 
             if (size !== undefined && sink.maxBytes !== undefined && size > sink.maxBytes) {
               const limitErr = makeDownloadSizeLimitError(size, sink.maxBytes);
               sendAbortByIds(xferId, sid, limitErr.message);
-              ctx.mux.clearEarly(sid);
+              ctx.mux.closeStream(sid);
               throw limitErr;
             }
             if (resumeOffset > 0) {
@@ -321,7 +320,7 @@ export async function getFileStream(
                   "file.get.init",
                 );
                 sendAbortByIds(xferId, sid, chgErr.message);
-                ctx.mux.clearEarly(sid);
+                ctx.mux.closeStream(sid);
                 throw chgErr;
               }
               if (
@@ -335,7 +334,7 @@ export async function getFileStream(
                   "file.get.init",
                 );
                 sendAbortByIds(xferId, sid, chgErr.message);
-                ctx.mux.clearEarly(sid);
+                ctx.mux.closeStream(sid);
                 throw chgErr;
               }
             }
@@ -363,7 +362,7 @@ export async function getFileStream(
                 : undefined,
               idleTimeoutMs: opts.timeoutMs ?? 30000,
             });
-            ctx.mux.streamReceivers.set(sid, receiver);
+            ctx.mux.registerReceiver(sid, receiver);
             if (opts.signal?.aborted) {
               receiver.fail(
                 new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user"),
@@ -409,8 +408,7 @@ export async function getFileStream(
       } finally {
         opts.signal?.removeEventListener("abort", onAbortSignal);
         if (receiver) {
-          ctx.mux.streamReceivers.delete(receiver.streamId);
-          ctx.mux.clearEarly(receiver.streamId);
+          ctx.mux.closeStream(receiver.streamId);
         }
       }
     }

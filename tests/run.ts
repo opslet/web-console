@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { SignedHttpClient } from "../src/client/httpClient.ts";
 import { MqttChannel, type MqttChannelHost } from "../src/client/mqttChannel.ts";
-import type { FileSink } from "../src/client/fileSink.ts";
+import { BrowserStreamMux } from "../src/client/streamMux.ts";
+import { MemoryBlobSink, type FileSink } from "../src/client/fileSink.ts";
+import { WsFileReceiver, WsFileSender } from "../src/client/wsFileXfer.ts";
 import {
   buildHttpBase,
   buildWsUrl,

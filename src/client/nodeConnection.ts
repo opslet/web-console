@@ -1122,19 +1122,17 @@ export class NodeConnection {
             expectEofFrame: true,
             captureOutput: opts.captureOutput,
             onCleanup: () => {
-              this.mux.streamTasks.delete(sid);
-              this.mux.clearEarly(sid);
+              this.mux.closeStream(sid);
             },
           });
-          this.mux.streamTasks.set(sid, created);
+          this.mux.registerTask(sid, created);
           this.mux.flushEarly(sid);
         },
       });
       return created!;
     } catch (err) {
       if (created) {
-        this.mux.streamTasks.delete(created.streamId);
-        this.mux.clearEarly(created.streamId);
+        this.mux.closeStream(created.streamId);
       }
       throw err;
     }
