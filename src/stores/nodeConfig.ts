@@ -159,21 +159,18 @@ export function updateNode(id: string, patch: Partial<Omit<ManagedNode, "id">>):
     throw new Error(t("nodeForm.errDuplicateNode", { name: dup.name }));
   }
   const endpointChanged =
-    (patch.endpoint !== undefined && patch.endpoint.trim() !== target.endpoint) ||
+    nextEndpoint !== target.endpoint ||
     (patch.token !== undefined && patch.token !== target.token) ||
-    (patch.preferTransport !== undefined && patch.preferTransport !== target.preferTransport) ||
+    nextTransport !== target.preferTransport ||
     (patch.encrypt !== undefined && Boolean(patch.encrypt) !== Boolean(target.encrypt)) ||
-    (patch.mqttNodeId !== undefined &&
-      (patch.mqttNodeId?.trim() ?? "") !== (target.mqttNodeId ?? "")) ||
-    (patch.mqttPrefix !== undefined &&
-      (patch.mqttPrefix?.trim() ?? "") !== (target.mqttPrefix ?? "")) ||
-    (patch.mqttUsername !== undefined &&
-      (patch.mqttUsername?.trim() ?? "") !== (target.mqttUsername ?? "")) ||
-    (patch.mqttPassword !== undefined && patch.mqttPassword !== (target.mqttPassword ?? ""));
+    (nextMqttNodeId ?? "") !== (target.mqttNodeId ?? "") ||
+    (nextMqttPrefix ?? "") !== (target.mqttPrefix ?? "") ||
+    (nextUsername ?? "") !== (target.mqttUsername ?? "") ||
+    nextPassword !== (target.mqttPassword ?? "");
 
-  if (patch.name !== undefined) target.name = patch.name.trim() || target.endpoint;
-  if ("group" in patch) target.group = patch.group?.trim() || undefined;
-  if (patch.endpoint !== undefined) target.endpoint = patch.endpoint.trim();
+  if (patch.endpoint !== undefined) target.endpoint = nextEndpoint;
+  if (patch.name !== undefined) target.name = patch.name.trim() || nextEndpoint;
+  if ("group" in patch) target.group = nextGroup;
   if (patch.token !== undefined) target.token = patch.token;
   if (patch.tokenStorage !== undefined) {
     target.tokenStorage = patch.tokenStorage;
@@ -182,12 +179,12 @@ export function updateNode(id: string, patch: Partial<Omit<ManagedNode, "id">>):
     target.rememberToken = patch.rememberToken;
     target.tokenStorage = patch.rememberToken ? "local" : "memory";
   }
-  if (patch.preferTransport !== undefined) target.preferTransport = patch.preferTransport;
+  if (patch.preferTransport !== undefined) target.preferTransport = nextTransport;
   if (patch.encrypt !== undefined) target.encrypt = Boolean(patch.encrypt);
-  if ("mqttNodeId" in patch) target.mqttNodeId = patch.mqttNodeId?.trim() || undefined;
-  if ("mqttPrefix" in patch) target.mqttPrefix = patch.mqttPrefix?.trim() || undefined;
-  if ("mqttUsername" in patch) target.mqttUsername = patch.mqttUsername?.trim() || undefined;
-  if ("mqttPassword" in patch) target.mqttPassword = patch.mqttPassword ?? "";
+  if ("mqttNodeId" in patch) target.mqttNodeId = nextMqttNodeId;
+  if ("mqttPrefix" in patch) target.mqttPrefix = nextMqttPrefix;
+  if ("mqttUsername" in patch) target.mqttUsername = nextUsername;
+  if ("mqttPassword" in patch) target.mqttPassword = nextPassword;
   persist();
 
   if (endpointChanged && connections.has(id)) {
@@ -544,6 +541,31 @@ export function previewImportNodesJson(
   };
 }
 
+function getSecretTargetKey(
+  input: Pick<ManagedNode, "endpoint" | "preferTransport" | "mqttNodeId" | "mqttPrefix">,
+): string | null {
+  const endpoint = input.endpoint.trim();
+  if (!endpoint) return null;
+  const pref = input.preferTransport ?? "auto";
+  if (pref === "mqtt") {
+    const nodeId = input.mqttNodeId?.trim() ?? "";
+    const prefix = input.mqttPrefix?.trim() || "opslet";
+    if (!isValidMqttNodeId(nodeId) || !isValidMqttPrefix(prefix)) {
+      return null;
+    }
+    try {
+      return JSON.stringify(["mqtt", buildMqttWsUrl(endpoint), prefix, nodeId]);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return JSON.stringify([pref, buildHttpBase(endpoint)]);
+  } catch {
+    return null;
+  }
+}
+
 export function importNodesJson(
   jsonText: string,
   mode: "merge" | "replace",
@@ -563,17 +585,24 @@ export function importNodesJson(
     if (op.kind === "update" && op.existingId) {
       const existing = nodes.value.find((n) => n.id === op.existingId);
       if (existing) {
+        // Only inherit existing secrets when the normalized target and transport remain identical.
+        const existingTargetKey = getSecretTargetKey(existing);
+        const itemTargetKey = getSecretTargetKey(item);
+        const sameTarget = existingTargetKey !== null && existingTargetKey === itemTargetKey;
+        const mergedToken = item.token || (sameTarget ? existing.token : "");
         const mergedMqttPassword =
           item.preferTransport === "mqtt" && item.mqttUsername
             ? item.mqttPassword ||
-              (item.mqttUsername === existing.mqttUsername ? (existing.mqttPassword ?? "") : "")
+              (sameTarget && item.mqttUsername === existing.mqttUsername
+                ? (existing.mqttPassword ?? "")
+                : "")
             : "";
         updateNode(existing.id, {
           name: item.name,
           group: item.group,
           endpoint: item.endpoint,
-          token: item.token || existing.token,
-          ...(item.token || item.mqttPassword
+          token: mergedToken,
+          ...(item.token || item.mqttPassword || !sameTarget
             ? { rememberToken: false, tokenStorage: "memory" }
             : {}),
           preferTransport: item.preferTransport,

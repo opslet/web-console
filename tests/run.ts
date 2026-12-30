@@ -93,7 +93,7 @@ import {
   type MqttWebSocketLike,
 } from "../src/proto/mqtt.ts";
 import { computed, toRaw } from "vue";
-import { ensureRuntime } from "../src/stores/nodeState.ts";
+import { connections, ensureRuntime } from "../src/stores/nodeState.ts";
 import {
   addNode,
   appendSegment,
