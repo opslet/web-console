@@ -11,6 +11,7 @@ import {
   countActiveTransfers,
   disconnectAllNodes,
   disconnectNode,
+  getNodeRuntime,
   type ManagedNode,
   removeNode,
   selectNode,
@@ -31,11 +32,11 @@ import {
 type StatusFilter = "all" | "online" | "offline" | "error";
 
 const { t } = useI18n();
-const { nodes, runtimes, selectedNodeId, checkedNodeIds, groups, onlineCount } = useNodeStore();
+const { nodes, selectedNodeId, checkedNodeIds, groups, onlineCount } = useNodeStore();
 const activeConnCount = computed(
   () =>
     nodes.value.filter((n) => {
-      const st = runtimes[n.id]?.status;
+      const st = getNodeRuntime(n.id)?.status;
       return st === "connected" || st === "connecting";
     }).length,
 );
@@ -52,9 +53,9 @@ watch(groups, (gs) => {
 
 // Precomputed activity counts map to avoid repeated scans inside v-for
 const activityCounts = computed<Record<string, number>>(() => {
-  const map: Record<string, number> = {};
+  const map: Record<string, number> = Object.create(null);
   for (const n of nodes.value) {
-    const rt = runtimes[n.id];
+    const rt = getNodeRuntime(n.id);
     const cnt = countActiveTasks(rt) + countActiveTransfers(rt);
     if (cnt > 0) map[n.id] = cnt;
   }
@@ -66,7 +67,7 @@ const statusCounts = computed(() => {
   let offline = 0;
   let error = 0;
   for (const n of nodes.value) {
-    const st = runtimes[n.id]?.status ?? "disconnected";
+    const st = getNodeRuntime(n.id)?.status ?? "disconnected";
     if (st === "connected") online += 1;
     else if (st === "error") error += 1;
     else offline += 1;
@@ -80,7 +81,7 @@ const filteredNodes = computed(() => {
     if (activeGroup.value !== "__all__" && (n.group || "") !== activeGroup.value) {
       return false;
     }
-    const st = runtimes[n.id]?.status ?? "disconnected";
+    const st = getNodeRuntime(n.id)?.status ?? "disconnected";
     if (statusFilter.value === "online" && st !== "connected") return false;
     if (statusFilter.value === "error" && st !== "error") return false;
     if (statusFilter.value === "offline" && (st === "connected" || st === "error")) return false;
@@ -103,7 +104,7 @@ function rttBadgeClass(rtt?: number): string {
 
 function checkOnlineNodes(): void {
   const onlineIds = nodes.value
-    .filter((n) => runtimes[n.id]?.status === "connected")
+    .filter((n) => getNodeRuntime(n.id)?.status === "connected")
     .map((n) => n.id);
   setCheckedNodes(onlineIds);
 }
@@ -141,7 +142,7 @@ async function handleDeleteNode(node: ManagedNode): Promise<void> {
 }
 
 async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
-  const rt = runtimes[node.id];
+  const rt = getNodeRuntime(node.id);
   if (rt && (rt.status === "connected" || rt.status === "connecting")) {
     disconnectNode(node.id);
   } else {
@@ -297,7 +298,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
             :title="t('sidebar.checkBatchTitle')"
             @click.stop="toggleCheckNode(node.id)"
           />
-          <span class="status-dot" :class="runtimes[node.id]?.status || 'disconnected'" />
+          <span class="status-dot" :class="getNodeRuntime(node.id)?.status || 'disconnected'" />
           <span class="node-name" :title="node.name">{{ node.name }}</span>
           <span v-if="node.group" class="badge">{{ node.group }}</span>
         </div>
@@ -306,8 +307,8 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
 
         <div class="node-meta-row">
           <div class="node-badges">
-            <span v-if="runtimes[node.id]?.activeTransport" class="badge badge-cyan">
-              {{ runtimes[node.id].activeTransport?.toUpperCase() }}
+            <span v-if="getNodeRuntime(node.id)?.activeTransport" class="badge badge-cyan">
+              {{ getNodeRuntime(node.id)?.activeTransport?.toUpperCase() }}
             </span>
             <span
               v-else-if="node.preferTransport === 'mqtt'"
@@ -317,20 +318,20 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
             </span>
             <span
               v-if="
-                (node.preferTransport === 'mqtt' || runtimes[node.id]?.activeTransport === 'mqtt') &&
-                (node.mqttNodeId || runtimes[node.id]?.info?.node_id)
+                (node.preferTransport === 'mqtt' || getNodeRuntime(node.id)?.activeTransport === 'mqtt') &&
+                (node.mqttNodeId || getNodeRuntime(node.id)?.info?.node_id)
               "
               class="badge"
-              :title="t('sidebar.targetNodeIdTitle', { id: node.mqttNodeId || runtimes[node.id]?.info?.node_id || '' })"
+              :title="t('sidebar.targetNodeIdTitle', { id: node.mqttNodeId || getNodeRuntime(node.id)?.info?.node_id || '' })"
             >
-              node: {{ node.mqttNodeId || runtimes[node.id]?.info?.node_id }}
+              node: {{ node.mqttNodeId || getNodeRuntime(node.id)?.info?.node_id }}
             </span>
             <span
-              v-if="runtimes[node.id]?.rttMs !== undefined"
+              v-if="getNodeRuntime(node.id)?.rttMs !== undefined"
               class="badge"
-              :class="rttBadgeClass(runtimes[node.id]?.rttMs)"
+              :class="rttBadgeClass(getNodeRuntime(node.id)?.rttMs)"
             >
-              {{ runtimes[node.id].rttMs }}ms
+              {{ getNodeRuntime(node.id)?.rttMs }}ms
             </span>
             <span
               v-if="activityCounts[node.id]"
@@ -347,9 +348,9 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
               @click="handleToggleNodeConnect(node)"
             >
               {{
-                runtimes[node.id]?.status === "connected"
+                getNodeRuntime(node.id)?.status === "connected"
                   ? t("common.disconnect")
-                  : runtimes[node.id]?.status === "connecting"
+                  : getNodeRuntime(node.id)?.status === "connecting"
                     ? t("common.connecting")
                     : t("common.connect")
               }}

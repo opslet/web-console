@@ -8,6 +8,8 @@ import {
   checkedNodeIds,
   commandHistoryMap,
   ensureRuntime,
+  getNodeRuntime,
+  isValidNodeId,
   nodes,
   recentPathsMap,
   runtimes,
@@ -34,7 +36,9 @@ export {
 export {
   countActiveTasks,
   countActiveTransfers,
+  getNodeRuntime,
   isTransferActive,
+  isValidNodeId,
   resolveTokenStorageMode,
 } from "./nodeState.ts";
 
@@ -106,7 +110,9 @@ export function useNodeStore() {
     () => nodes.value.find((n) => n.id === selectedNodeId.value) ?? null,
   );
   const selectedRuntime = computed(() =>
-    selectedNodeId.value ? ensureRuntime(selectedNodeId.value) : null,
+    selectedNodeId.value && isValidNodeId(selectedNodeId.value)
+      ? ensureRuntime(selectedNodeId.value)
+      : null,
   );
   const groups = computed(() => {
     const set = new Set<string>();
@@ -116,7 +122,7 @@ export function useNodeStore() {
     return Array.from(set).sort();
   });
   const onlineCount = computed(
-    () => nodes.value.filter((n) => runtimes[n.id]?.status === "connected").length,
+    () => nodes.value.filter((n) => getNodeRuntime(n.id)?.status === "connected").length,
   );
 
   return {

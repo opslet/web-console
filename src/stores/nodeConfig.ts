@@ -18,6 +18,7 @@ import {
   deleteFullLog,
   execHandles,
   generateId,
+  getOwn,
   isValidEndpoint,
   isValidNodeId,
   nodes,
@@ -200,7 +201,7 @@ export function removeNode(id: string): void {
   if (idx !== -1) {
     nodes.value.splice(idx, 1);
   }
-  const rt = runtimes[id];
+  const rt = getOwn(runtimes, id);
   if (rt) {
     for (const rec of rt.execRecords) {
       deleteFullLog(rec.id);

@@ -20,6 +20,7 @@ import {
   downloadFileFromNode,
   type FileTransferRecord,
   getNodeRecentPaths,
+  getNodeRuntime,
   hasBatchUploadFile,
   hasUploadFileRef,
   isTransferActive,
@@ -50,7 +51,6 @@ interface NodeTransferDraft {
 const { locale, t } = useI18n();
 const {
   nodes,
-  runtimes,
   groups,
   selectedNode,
   selectedRuntime,
@@ -260,7 +260,7 @@ async function handleUpload(): Promise<void> {
       });
       if (rec.phase === "error" && filesToSend.length > 1 && i + 1 < filesToSend.length) {
         const msg = (rec.error || "").toLowerCase();
-        const notConnected = runtimes[nodeId]?.status !== "connected";
+        const notConnected = getNodeRuntime(nodeId)?.status !== "connected";
         if (
           notConnected ||
           msg.includes("cancel") ||
@@ -403,7 +403,7 @@ function handleBatchDrop(ev: DragEvent): void {
 
 function selectAllOnlineForBatch(): void {
   setCheckedNodes(
-    nodes.value.filter((n) => runtimes[n.id]?.status === "connected").map((n) => n.id),
+    nodes.value.filter((n) => getNodeRuntime(n.id)?.status === "connected").map((n) => n.id),
   );
 }
 
@@ -837,9 +837,9 @@ const batchTransferSummaryMap = computed(() => {
             v-for="n in checkedNodeObjects"
             :key="n.id"
             class="badge"
-            :class="runtimes[n.id]?.status === 'connected' ? 'badge-green' : 'badge-amber'"
+            :class="getNodeRuntime(n.id)?.status === 'connected' ? 'badge-green' : 'badge-amber'"
           >
-            {{ n.name }} ({{ formatNodeStatus(runtimes[n.id]?.status) }})
+            {{ n.name }} ({{ formatNodeStatus(getNodeRuntime(n.id)?.status) }})
           </span>
           <span v-if="checkedNodeObjects.length === 0" style="color: var(--text-muted)">
             {{ t("batchExec.noTargetsHint") }}

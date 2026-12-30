@@ -17,6 +17,7 @@ import {
   connectingPromises,
   connections,
   ensureRuntime,
+  getOwn,
   isWindowsOs,
   nodes,
   persist,
@@ -205,7 +206,7 @@ export function disconnectNode(id: string): void {
     connections.delete(id);
     conn.disconnect();
   }
-  const rt = runtimes[id];
+  const rt = getOwn(runtimes, id);
   if (rt) {
     rt.status = "disconnected";
     rt.activeTransport = undefined;
@@ -226,11 +227,11 @@ export function disconnectAllNodes(): void {
 
 export async function refreshNodeInfo(id: string): Promise<void> {
   const conn = connections.get(id);
-  const rt = ensureRuntime(id);
   if (!conn || conn.status !== "connected") {
     await connectNode(id);
     return;
   }
+  const rt = ensureRuntime(id);
   const t0 = Date.now();
   try {
     const info = await conn.fetchInfo();
@@ -249,7 +250,7 @@ export async function refreshNodeInfo(id: string): Promise<void> {
 
 export async function refreshAllOnlineNodes(): Promise<void> {
   const onlineIds = nodes.value
-    .filter((n) => runtimes[n.id]?.status === "connected")
+    .filter((n) => getOwn(runtimes, n.id)?.status === "connected")
     .map((n) => n.id);
   await Promise.allSettled(onlineIds.map((id) => refreshNodeInfo(id)));
 }
@@ -262,10 +263,10 @@ export async function pingNode(id: string): Promise<void> {
 
 export async function reloadNode(id: string, opts: ReloadOptions = {}): Promise<ReloadResult> {
   const conn = connections.get(id);
-  const rt = ensureRuntime(id);
   if (!conn || conn.status !== "connected") {
     throw new Error(t("overview.notConnected"));
   }
+  const rt = ensureRuntime(id);
   const res = await conn.reload(opts);
   rt.reloadConfigPath = res.config_path;
   if (res.confirm_timeout_sec > 0) {
@@ -277,10 +278,10 @@ export async function reloadNode(id: string, opts: ReloadOptions = {}): Promise<
 
 export async function confirmNodeReload(id: string): Promise<ConfirmReloadResult> {
   const conn = connections.get(id);
-  const rt = ensureRuntime(id);
   if (!conn || conn.status !== "connected") {
     throw new Error(t("overview.notConnected"));
   }
+  const rt = ensureRuntime(id);
   const res = await conn.confirmReload();
   rt.reloadConfirmDeadlineMs = undefined;
   return res;

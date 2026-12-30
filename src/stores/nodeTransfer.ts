@@ -16,7 +16,9 @@ import {
   connections,
   ensureRuntime,
   generateId,
+  getOwn,
   isTransferActive,
+  isValidNodeId,
   nodes,
   persistRecentPaths,
   recentPathsMap,
@@ -32,13 +34,13 @@ import {
 } from "./nodeTypes.ts";
 
 export function getNodeRecentPaths(nodeId: string): string[] {
-  return recentPathsMap[nodeId] ?? [];
+  return getOwn(recentPathsMap, nodeId) ?? [];
 }
 
 export function recordNodeRecentPath(nodeId: string, remotePath: string): void {
   const trimmed = remotePath.trim();
-  if (!trimmed) return;
-  const prev = recentPathsMap[nodeId] ?? [];
+  if (!isValidNodeId(nodeId) || !trimmed) return;
+  const prev = getOwn(recentPathsMap, nodeId) ?? [];
   const next = [trimmed, ...prev.filter((p) => p !== trimmed)].slice(0, MAX_RECENT_PATHS_PER_NODE);
   recentPathsMap[nodeId] = next;
   persistRecentPaths();

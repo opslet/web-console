@@ -71,8 +71,25 @@ export function isWindowsOs(os?: string): boolean {
   return typeof os === "string" && os.toLowerCase().includes("windows");
 }
 
+export function hasOwn(obj: object, key: PropertyKey): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+export function getOwn<T>(map: Record<string, T>, key: string): T | undefined {
+  // Read through proxy first so Vue reactive() tracks `key` even when absent,
+  // then verify own-property ownership to block prototype/proxy-internal hits.
+  const value = map[key];
+  return hasOwn(map, key) ? value : undefined;
+}
+
 export function isValidNodeId(id: string): boolean {
-  return id.length > 0 && id.length <= 128 && !FORBIDDEN_NODE_IDS.has(id);
+  return (
+    id.length > 0 &&
+    id.length <= 128 &&
+    !FORBIDDEN_NODE_IDS.has(id) &&
+    !id.startsWith("__v_") &&
+    !(id in Object.prototype)
+  );
 }
 
 export function isValidEndpoint(endpoint: string): boolean {
@@ -96,7 +113,14 @@ function safeLoadSessionSecrets(): Record<string, SessionSecretEntry> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as Record<string, SessionSecretEntry>;
+    const out: Record<string, SessionSecretEntry> = {};
+    for (const [nodeId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isValidNodeId(nodeId) || !entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      out[nodeId] = entry as SessionSecretEntry;
+    }
+    return out;
   } catch {
     return {};
   }
@@ -108,7 +132,7 @@ function safeSaveSessionSecrets(list: ManagedNode[]): void {
     const payload: Record<string, SessionSecretEntry> = {};
     let hasAny = false;
     for (const n of list) {
-      if (resolveTokenStorageMode(n) === "session") {
+      if (resolveTokenStorageMode(n) === "session" && isValidNodeId(n.id)) {
         payload[n.id] = {
           token: n.token,
           mqttPassword: n.mqttPassword ?? "",
@@ -163,7 +187,7 @@ function safeLoadNodes(): ManagedNode[] {
       } else {
         tokenStorage = Boolean(savedToken) || Boolean(savedMqttPassword) ? "local" : "memory";
       }
-      const sessionEntry = tokenStorage === "session" ? sessionSecrets[id] : undefined;
+      const sessionEntry = tokenStorage === "session" ? getOwn(sessionSecrets, id) : undefined;
       const token =
         tokenStorage === "local"
           ? savedToken
@@ -297,8 +321,15 @@ for (const n of nodes.value) {
   runtimes[n.id] = createEmptyRuntime();
 }
 
+export function getNodeRuntime(id: string): NodeRuntime | undefined {
+  return isValidNodeId(id) ? getOwn(runtimes, id) : undefined;
+}
+
 export function ensureRuntime(id: string): NodeRuntime {
-  if (!Object.prototype.hasOwnProperty.call(runtimes, id)) {
+  if (!isValidNodeId(id)) {
+    throw new Error(`Invalid node id: ${id}`);
+  }
+  if (!hasOwn(runtimes, id)) {
     runtimes[id] = createEmptyRuntime();
   }
   return runtimes[id];
@@ -317,11 +348,11 @@ export function persistRecentPaths(): void {
 }
 
 export function cleanupNodePersistedMeta(nodeId: string): void {
-  if (Object.prototype.hasOwnProperty.call(commandHistoryMap, nodeId)) {
+  if (hasOwn(commandHistoryMap, nodeId)) {
     delete commandHistoryMap[nodeId];
     persistCommandHistory();
   }
-  if (Object.prototype.hasOwnProperty.call(recentPathsMap, nodeId)) {
+  if (hasOwn(recentPathsMap, nodeId)) {
     delete recentPathsMap[nodeId];
     persistRecentPaths();
   }

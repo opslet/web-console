@@ -23,6 +23,9 @@ import {
   execHandles,
   fullLogs,
   generateId,
+  getOwn,
+  hasOwn,
+  isValidNodeId,
   isWindowsOs,
   nodes,
   persistCommandHistory,
@@ -84,12 +87,12 @@ function takePrefixUtf8Bytes(text: string, maxBytes: number): { prefix: string; 
 }
 
 export function getNodeCommandHistory(nodeId: string): string[] {
-  return commandHistoryMap[nodeId] ?? [];
+  return getOwn(commandHistoryMap, nodeId) ?? [];
 }
 
 export function pushNodeCommandHistory(nodeId: string, source: string): void {
-  if (!source.trim()) return;
-  let list = commandHistoryMap[nodeId];
+  if (!isValidNodeId(nodeId) || !source.trim()) return;
+  let list = getOwn(commandHistoryMap, nodeId);
   if (!list) {
     list = [];
     commandHistoryMap[nodeId] = list;
@@ -272,12 +275,12 @@ export async function runSessionCommand(
     try {
       await connectNode(nodeId);
       conn = connections.get(nodeId);
-      if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) {
+      if (!hasOwn(runtimes, nodeId)) {
         return record;
       }
       record.cwd = rt.cwd;
     } catch (err) {
-      if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) {
+      if (!hasOwn(runtimes, nodeId)) {
         return record;
       }
       record.status = "error";
@@ -315,7 +318,7 @@ export async function runSessionCommand(
       flushTimer = undefined;
     }
     if (pendingChunks.length === 0) return;
-    if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) {
+    if (!hasOwn(runtimes, nodeId)) {
       pendingChunks.length = 0;
       return;
     }
@@ -356,7 +359,7 @@ export async function runSessionCommand(
       timeoutMs: input.timeoutMs,
       captureOutput: false,
       onStdout(text) {
-        if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) return;
+        if (!hasOwn(runtimes, nodeId)) return;
         if (pwdFilter) {
           pwdFilter.feed(text);
         } else {
@@ -364,12 +367,12 @@ export async function runSessionCommand(
         }
       },
       onStderr(text) {
-        if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) return;
+        if (!hasOwn(runtimes, nodeId)) return;
         enqueueStream("stderr", text);
       },
     });
 
-    if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) {
+    if (!hasOwn(runtimes, nodeId)) {
       pendingChunks.length = 0;
       if (flushTimer !== undefined) {
         clearTimeout(flushTimer);
@@ -385,7 +388,7 @@ export async function runSessionCommand(
     void handle
       .wait()
       .then((res) => {
-        if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) {
+        if (!hasOwn(runtimes, nodeId)) {
           pendingChunks.length = 0;
           if (flushTimer !== undefined) clearTimeout(flushTimer);
           return;
@@ -408,7 +411,7 @@ export async function runSessionCommand(
         rt.lastExitCode = res.exitCode & 0xff;
       })
       .catch((err: Error) => {
-        if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) {
+        if (!hasOwn(runtimes, nodeId)) {
           pendingChunks.length = 0;
           if (flushTimer !== undefined) clearTimeout(flushTimer);
           return;
@@ -427,7 +430,7 @@ export async function runSessionCommand(
       });
   } catch (err) {
     flushPending();
-    if (!Object.prototype.hasOwnProperty.call(runtimes, nodeId)) return record;
+    if (!hasOwn(runtimes, nodeId)) return record;
     record.status = "error";
     record.reason = "error";
     record.finishedAt = Date.now();
@@ -654,7 +657,7 @@ export async function runBatchCommand(
           if (!conn) {
             throw new Error(t("err.nodeNotConnected"));
           }
-          const rt = runtimes[item.nodeId];
+          const rt = getOwn(runtimes, item.nodeId);
           if (!rt) {
             throw new Error(t("err.nodeDeleted"));
           }

@@ -12,6 +12,7 @@ import {
   countActiveTransfers,
   disconnectAllNodes,
   disconnectNode,
+  getNodeRuntime,
   pingNode,
   refreshAllOnlineNodes,
   refreshNodeInfo,
@@ -24,7 +25,7 @@ import { openEditNodeModal, pushEscapeHandler, showToast } from "../stores/uiSto
 import { formatBytes, formatNodeStatus } from "../utils/format.ts";
 
 const { locale, t } = useI18n();
-const { nodes, runtimes, selectedNode, selectedRuntime, onlineCount } = useNodeStore();
+const { nodes, selectedNode, selectedRuntime, onlineCount } = useNodeStore();
 
 const overviewMode = ref<"single" | "fleet">(selectedNode.value ? "single" : "fleet");
 const busyNodeIds = ref<Set<string>>(new Set());
@@ -286,7 +287,7 @@ const fleetStats = computed(() => {
   let tasks = 0;
   let xfers = 0;
   for (const n of nodes.value) {
-    const rt = runtimes[n.id];
+    const rt = getNodeRuntime(n.id);
     const st = rt?.status ?? "disconnected";
     if (st === "connected") online += 1;
     else if (st === "connecting") connecting += 1;
@@ -801,7 +802,7 @@ function inspectNode(nodeId: string): void {
               >
                 <td>
                   <div class="toolbar-row">
-                    <span class="status-dot" :class="runtimes[node.id]?.status || 'disconnected'" />
+                    <span class="status-dot" :class="getNodeRuntime(node.id)?.status || 'disconnected'" />
                     <strong>{{ node.name }}</strong>
                   </div>
                 </td>
@@ -810,47 +811,47 @@ function inspectNode(nodeId: string): void {
                   <span v-else style="color: var(--text-muted)">-</span>
                 </td>
                 <td>
-                  <span class="badge" :class="statusBadgeClass(runtimes[node.id]?.status)">
-                    {{ statusLabel(runtimes[node.id]?.status) }}
+                  <span class="badge" :class="statusBadgeClass(getNodeRuntime(node.id)?.status)">
+                    {{ statusLabel(getNodeRuntime(node.id)?.status) }}
                   </span>
                 </td>
                 <td class="mono">
                   <span class="badge badge-cyan">
-                    {{ (runtimes[node.id]?.activeTransport ?? node.preferTransport).toUpperCase() }}
+                    {{ (getNodeRuntime(node.id)?.activeTransport ?? node.preferTransport).toUpperCase() }}
                   </span>
                 </td>
                 <td class="mono">
                   {{
-                    runtimes[node.id]?.info
-                      ? `${runtimes[node.id].info!.os} / ${runtimes[node.id].info!.arch}`
+                    getNodeRuntime(node.id)?.info
+                      ? `${getNodeRuntime(node.id)?.info?.os} / ${getNodeRuntime(node.id)?.info?.arch}`
                       : "-"
                   }}
                 </td>
-                <td class="mono">{{ runtimes[node.id]?.info?.version ?? "-" }}</td>
+                <td class="mono">{{ getNodeRuntime(node.id)?.info?.version ?? "-" }}</td>
                 <td class="mono">
                   <span
-                    v-if="runtimes[node.id]?.rttMs !== undefined"
+                    v-if="getNodeRuntime(node.id)?.rttMs !== undefined"
                     class="badge"
-                    :class="rttBadgeClass(runtimes[node.id]?.rttMs)"
+                    :class="rttBadgeClass(getNodeRuntime(node.id)?.rttMs)"
                   >
-                    {{ runtimes[node.id].rttMs }} ms
+                    {{ getNodeRuntime(node.id)?.rttMs }} ms
                   </span>
                   <span v-else style="color: var(--text-muted)">-</span>
                 </td>
                 <td class="mono">
                   {{
-                    runtimes[node.id]?.status === "connected" && runtimes[node.id]?.info
-                      ? `${runtimes[node.id].info!.active_tasks} / ${runtimes[node.id].info!.active_xfers}`
-                      : `${countActiveTasks(runtimes[node.id])} / ${countActiveTransfers(runtimes[node.id])}`
+                    getNodeRuntime(node.id)?.status === "connected" && getNodeRuntime(node.id)?.info
+                      ? `${getNodeRuntime(node.id)?.info?.active_tasks} / ${getNodeRuntime(node.id)?.info?.active_xfers}`
+                      : `${countActiveTasks(getNodeRuntime(node.id))} / ${countActiveTransfers(getNodeRuntime(node.id))}`
                   }}
                 </td>
                 <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; color: var(--red)">
-                  {{ runtimes[node.id]?.error || "-" }}
+                  {{ getNodeRuntime(node.id)?.error || "-" }}
                 </td>
                 <td @click.stop>
                   <div class="toolbar-row">
                     <button
-                      v-if="runtimes[node.id]?.status === 'connected' || runtimes[node.id]?.status === 'connecting'"
+                      v-if="getNodeRuntime(node.id)?.status === 'connected' || getNodeRuntime(node.id)?.status === 'connecting'"
                       class="btn btn-sm btn-danger-soft"
                       @click="disconnectNode(node.id)"
                     >

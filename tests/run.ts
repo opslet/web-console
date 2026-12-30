@@ -92,17 +92,27 @@ import {
   MqttWsClient,
   type MqttWebSocketLike,
 } from "../src/proto/mqtt.ts";
+import { computed, toRaw } from "vue";
+import { ensureRuntime } from "../src/stores/nodeState.ts";
 import {
   addNode,
   appendSegment,
+  disconnectNode,
   exportNodesJson,
   findDuplicateNode,
   getFullExecLog,
+  getNodeCommandHistory,
+  getNodeRecentPaths,
+  getNodeRuntime,
   getNodeTargetKey,
   importNodesJson,
+  isValidNodeId,
   MAX_DISPLAY_BYTES,
   previewImportNodesJson,
+  pushNodeCommandHistory,
+  recordNodeRecentPath,
   removeNode,
+  setNodeEnv,
   updateNode,
   useNodeStore,
   type ExecHistoryRecord,

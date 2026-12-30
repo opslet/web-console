@@ -9,6 +9,7 @@ import {
   type BatchNodeResult,
   cancelBatchCommand,
   clearBatchHistory,
+  getNodeRuntime,
   runBatchCommand,
   setCheckedNodes,
   useNodeStore,
@@ -25,7 +26,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const { nodes, runtimes, groups, checkedNodeIds, batchRecords } = useNodeStore();
+const { nodes, groups, checkedNodeIds, batchRecords } = useNodeStore();
 
 type ResultFilter = "all" | "failed" | "ok";
 type BatchViewMode = "list" | "grid";
@@ -64,7 +65,7 @@ const hasCompletedBatches = computed(() =>
 
 function selectAllOnlineForBatch(): void {
   setCheckedNodes(
-    nodes.value.filter((n) => runtimes[n.id]?.status === "connected").map((n) => n.id),
+    nodes.value.filter((n) => getNodeRuntime(n.id)?.status === "connected").map((n) => n.id),
   );
 }
 
@@ -343,8 +344,8 @@ function exportBatchJson(batch: BatchExecRecord): void {
           v-for="n in visibleTargetNodes"
           :key="n.id"
           class="badge"
-          :class="runtimes[n.id]?.status === 'connected' ? 'badge-green' : 'badge-amber'"
-          :title="`${n.name} (${formatNodeStatus(runtimes[n.id]?.status)})`"
+          :class="getNodeRuntime(n.id)?.status === 'connected' ? 'badge-green' : 'badge-amber'"
+          :title="`${n.name} (${formatNodeStatus(getNodeRuntime(n.id)?.status)})`"
         >
           {{ n.name }}
         </span>
