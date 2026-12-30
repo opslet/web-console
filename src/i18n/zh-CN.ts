@@ -178,6 +178,8 @@ export const zhCN: Record<MessageKey, string> = {
   "nodeIo.exportedToast": "已导出 opslet-nodes.json",
   "nodeIo.importWarn": "导入的凭证默认仅存于内存，如需持久化请导入后编辑节点。",
   "nodeIo.importPlaceholder": "粘贴 opslet-nodes.json 内容或选择文件...",
+  "nodeIo.readFileFailed": "读取文件失败",
+  "nodeIo.readFileFailedDetail": "读取文件失败：{msg}",
   "nodeIo.modeMerge": "合并",
   "nodeIo.modeReplace": "覆盖全部",
   "nodeIo.submitImport": "导入",

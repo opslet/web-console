@@ -45,6 +45,8 @@ const exportedPreview = computed(() =>
 );
 
 let removeEscape: (() => void) | null = null;
+let readSeq = 0;
+let activeReader: FileReader | null = null;
 
 function detachEscape(): void {
   if (removeEscape) {
@@ -53,28 +55,54 @@ function detachEscape(): void {
   }
 }
 
+function cancelActiveRead(): void {
+  readSeq += 1;
+  if (activeReader) {
+    const reader = activeReader;
+    activeReader = null;
+    if (reader.readyState === FileReader.LOADING) {
+      reader.abort();
+    }
+  }
+}
+
 watch(
   () => [props.open, props.initialTab] as const,
   ([isOpen]) => {
     detachEscape();
+    cancelActiveRead();
     includeTokens.value = false;
     importText.value = "";
+    importMode.value = "merge";
+    ioFeedback.value = "";
+    ioError.value = "";
     if (isOpen) {
       removeEscape = pushEscapeHandler(close);
       ioTab.value = props.initialTab ?? "export";
-      ioFeedback.value = "";
-      ioError.value = "";
     }
   },
   { immediate: true },
 );
 
-onBeforeUnmount(detachEscape);
+onBeforeUnmount(() => {
+  detachEscape();
+  cancelActiveRead();
+});
 
 function close(): void {
+  cancelActiveRead();
   includeTokens.value = false;
   importText.value = "";
+  importMode.value = "merge";
   emit("close");
+}
+
+function selectTab(tab: "export" | "import"): void {
+  if (ioTab.value === tab) return;
+  cancelActiveRead();
+  ioTab.value = tab;
+  ioError.value = "";
+  ioFeedback.value = "";
 }
 
 async function copyExportJson(): Promise<void> {
@@ -94,16 +122,51 @@ function downloadExportJson(): void {
   showToast(t("nodeIo.exportedToast"), "success");
 }
 
+function setReadFileError(err: unknown): void {
+  const e = err as { message?: unknown; name?: unknown } | null | undefined;
+  const detail =
+    (typeof e?.message === "string" && e.message) ||
+    (typeof e?.name === "string" && e.name) ||
+    "";
+  ioFeedback.value = "";
+  ioError.value = detail
+    ? t("nodeIo.readFileFailedDetail", { msg: detail })
+    : t("nodeIo.readFileFailed");
+}
+
 function handleImportFile(ev: Event): void {
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+  cancelActiveRead();
+  ioError.value = "";
+  ioFeedback.value = "";
+  const seq = readSeq;
   const reader = new FileReader();
+  activeReader = reader;
   reader.onload = () => {
+    if (activeReader === reader) activeReader = null;
+    if (seq !== readSeq || !props.open || ioTab.value !== "import") return;
     importText.value = typeof reader.result === "string" ? reader.result : "";
   };
-  reader.readAsText(file);
-  input.value = "";
+  reader.onerror = () => {
+    if (activeReader === reader) activeReader = null;
+    if (seq !== readSeq || !props.open || ioTab.value !== "import") return;
+    setReadFileError(reader.error);
+  };
+  reader.onabort = () => {
+    if (activeReader === reader) activeReader = null;
+  };
+  try {
+    reader.readAsText(file);
+  } catch (err) {
+    if (activeReader === reader) activeReader = null;
+    if (seq === readSeq && props.open && ioTab.value === "import") {
+      setReadFileError(err);
+    }
+  } finally {
+    input.value = "";
+  }
 }
 
 function formatDuplicateConfirmMessage(
@@ -204,14 +267,14 @@ async function submitImport(): Promise<void> {
         <button
           class="tab-btn"
           :class="{ active: ioTab === 'export' }"
-          @click="ioTab = 'export'"
+          @click="selectTab('export')"
         >
           {{ t("nodeIo.tabExport") }}
         </button>
         <button
           class="tab-btn"
           :class="{ active: ioTab === 'import' }"
-          @click="ioTab = 'import'"
+          @click="selectTab('import')"
         >
           {{ t("nodeIo.tabImport") }}
         </button>

@@ -176,6 +176,8 @@ export const en = {
   "nodeIo.exportedToast": "Exported opslet-nodes.json",
   "nodeIo.importWarn": "Imported credentials are kept in memory only. Edit a node to change storage.",
   "nodeIo.importPlaceholder": "Paste opslet-nodes.json or choose a file above...",
+  "nodeIo.readFileFailed": "Failed to read file",
+  "nodeIo.readFileFailedDetail": "Failed to read file: {msg}",
   "nodeIo.modeMerge": "Merge",
   "nodeIo.modeReplace": "Replace all",
   "nodeIo.submitImport": "Import",

@@ -251,7 +251,7 @@ interface ValidatedConnectionInput {
   mqttOptions?: MqttConnectionOptions;
 }
 
-function validateConnectionFields(): ValidatedConnectionInput | null {
+function validateConnectionFields(opts: { requireToken: boolean }): ValidatedConnectionInput | null {
   formError.value = "";
   const ep = formEndpoint.value.trim();
   const isMqtt = formTransport.value === "mqtt";
@@ -292,7 +292,7 @@ function validateConnectionFields(): ValidatedConnectionInput | null {
       return null;
     }
   }
-  if (!formToken.value) {
+  if (opts.requireToken && !formToken.value) {
     formError.value = t("nodeForm.errTokenRequired");
     return null;
   }
@@ -319,7 +319,7 @@ async function testConnection(): Promise<void> {
     return;
   }
   testResult.value = null;
-  const validated = validateConnectionFields();
+  const validated = validateConnectionFields({ requireToken: true });
   if (!validated) return;
 
   const epoch = ++testEpoch;
@@ -368,7 +368,8 @@ async function testConnection(): Promise<void> {
 
 function submitNodeForm(): void {
   cancelTestConnection(true);
-  const validated = validateConnectionFields();
+  const requireToken = !props.editingNode || Boolean(props.editingNode.token);
+  const validated = validateConnectionFields({ requireToken });
   if (!validated) return;
   const { ep, isMqtt } = validated;
   const dup = findDuplicateNode(
@@ -552,6 +553,7 @@ function submitNodeForm(): void {
               class="input mono"
               :type="showToken ? 'text' : 'password'"
               :placeholder="t('nodeForm.tokenPlaceholder')"
+              autocomplete="new-password"
             />
             <button
               class="btn btn-sm"
