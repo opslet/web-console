@@ -2,7 +2,7 @@
 <!-- Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> -->
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, onActivated, reactive, ref, watch } from "vue";
 import { useI18n } from "../i18n/index.ts";
 import {
   appendSegment,
@@ -50,6 +50,7 @@ const newEnvVal = ref("");
 
 const historyIdx = ref(-1);
 const stdinDrafts = reactive<Record<string, string>>({});
+const sendingStdin = reactive<Record<string, boolean>>({});
 const expandedRecords = reactive<Record<string, boolean>>({});
 const collapsedRecords = reactive<Record<string, boolean>>({});
 const feedEl = ref<HTMLElement | null>(null);
@@ -94,14 +95,21 @@ function handleFeedScroll(): void {
 function scrollFeedToBottom(): void {
   void nextTick(() => {
     const el = feedEl.value;
-    if (!el) return;
-    if (!isElementVisible(el)) {
+    if (!el || !isElementVisible(el)) {
       pendingScrollToBottom = true;
       return;
     }
+    pendingScrollToBottom = false;
     el.scrollTop = el.scrollHeight;
     lastNearBottom = true;
   });
+}
+
+function flushPendingScroll(): void {
+  if (pendingScrollToBottom || lastNearBottom) {
+    pendingScrollToBottom = false;
+    scrollFeedToBottom();
+  }
 }
 
 watch(
@@ -122,11 +130,7 @@ watch(
   (val) => {
     if (!val) return;
     const el = feedEl.value;
-    if (!el) {
-      scrollFeedToBottom();
-      return;
-    }
-    if (!isElementVisible(el)) {
+    if (!el || !isElementVisible(el)) {
       if (lastNearBottom) {
         pendingScrollToBottom = true;
       }
@@ -143,35 +147,88 @@ watch(
 watch(
   guideOpen,
   (open) => {
-    if (!open && pendingScrollToBottom) {
-      pendingScrollToBottom = false;
-      scrollFeedToBottom();
+    if (!open) {
+      flushPendingScroll();
     }
   },
   { flush: "post" },
 );
 
-// Lightweight cleanup of stdinDrafts for the active node's finished tasks
+watch(
+  viewMode,
+  (mode) => {
+    if (mode === "single") {
+      flushPendingScroll();
+    }
+  },
+  { flush: "post" },
+);
+
+onActivated(() => {
+  flushPendingScroll();
+});
+
+function collectActiveStdinIds(): Set<string> {
+  const activeStdinIds = new Set<string>();
+  for (const rt of Object.values(runtimes)) {
+    for (const r of rt.execRecords) {
+      if (r.status === "running" && r.stdinOpen) {
+        activeStdinIds.add(r.id);
+      }
+    }
+  }
+  return activeStdinIds;
+}
+
+function isLiveExecRecord(recordId: string): boolean {
+  for (const rt of Object.values(runtimes)) {
+    if (rt.execRecords.some((r) => r.id === recordId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isActiveStdinRecord(rec: ExecHistoryRecord): boolean {
+  if (rec.status !== "running" || !rec.stdinOpen) return false;
+  for (const rt of Object.values(runtimes)) {
+    const found = rt.execRecords.find((r) => r.id === rec.id);
+    if (found) {
+      return found.status === "running" && found.stdinOpen;
+    }
+  }
+  return false;
+}
+
+function pruneStdinDrafts(): void {
+  const draftIds = Object.keys(stdinDrafts);
+  if (draftIds.length === 0) return;
+  const activeStdinIds = collectActiveStdinIds();
+  for (const id of draftIds) {
+    if (!activeStdinIds.has(id)) {
+      delete stdinDrafts[id];
+    }
+  }
+}
+
+// Clean up stdinDrafts across all runtimes whenever a task stops accepting stdin or disappears
 watch(
   () => {
-    const recs = selectedRuntime.value?.execRecords;
-    if (!recs || recs.length === 0) return "";
+    const draftIds = Object.keys(stdinDrafts);
+    if (draftIds.length === 0) return "";
+    const draftSet = new Set(draftIds);
     let active = "";
-    for (const r of recs) {
-      if (r.status === "running" && r.stdinOpen) {
-        active += `${r.id},`;
+    for (const rt of Object.values(runtimes)) {
+      for (const r of rt.execRecords) {
+        if (r.status === "running" && r.stdinOpen && draftSet.has(r.id)) {
+          active += `${r.id},`;
+        }
       }
     }
-    return active;
+    return `${draftIds.length}:${active}`;
   },
-  (activeList) => {
-    const recs = selectedRuntime.value?.execRecords;
-    if (!recs) return;
-    for (const r of recs) {
-      if (r.id in stdinDrafts && !activeList.includes(`${r.id},`)) {
-        delete stdinDrafts[r.id];
-      }
-    }
+  () => {
+    pruneStdinDrafts();
   },
 );
 
@@ -198,9 +255,13 @@ async function submitSingleExec(): Promise<void> {
 
 function pruneRecordUiMaps(): void {
   const liveIds = new Set<string>();
+  const activeStdinIds = new Set<string>();
   for (const rt of Object.values(runtimes)) {
     for (const r of rt.execRecords) {
       liveIds.add(r.id);
+      if (r.status === "running" && r.stdinOpen) {
+        activeStdinIds.add(r.id);
+      }
     }
   }
   for (const id of Object.keys(expandedRecords)) {
@@ -208,6 +269,9 @@ function pruneRecordUiMaps(): void {
   }
   for (const id of Object.keys(collapsedRecords)) {
     if (!liveIds.has(id)) delete collapsedRecords[id];
+  }
+  for (const id of Object.keys(stdinDrafts)) {
+    if (!activeStdinIds.has(id)) delete stdinDrafts[id];
   }
 }
 
@@ -289,18 +353,26 @@ function addEnvRow(): void {
 }
 
 async function handleSendStdin(rec: ExecHistoryRecord, closeEof: boolean): Promise<void> {
+  if (sendingStdin[rec.id] || !isActiveStdinRecord(rec)) return;
   const text = stdinDrafts[rec.id] ?? "";
+  const payload = closeEof && !text ? "" : text.endsWith("\n") ? text : `${text}\n`;
+  sendingStdin[rec.id] = true;
+  delete stdinDrafts[rec.id];
   try {
-    const payload = closeEof && !text ? "" : text.endsWith("\n") ? text : `${text}\n`;
     await sendExecStdin(rec.id, payload, closeEof);
     if (closeEof) {
       delete stdinDrafts[rec.id];
       rec.stdinOpen = false;
-    } else {
-      stdinDrafts[rec.id] = "";
     }
   } catch (err) {
-    appendSegment(rec, "stderr", `\n${t("exec.stdinFailed", { msg: (err as Error).message })}`);
+    if (text && !stdinDrafts[rec.id] && isActiveStdinRecord(rec)) {
+      stdinDrafts[rec.id] = text;
+    }
+    if (isLiveExecRecord(rec.id)) {
+      appendSegment(rec, "stderr", `\n${t("exec.stdinFailed", { msg: (err as Error).message })}`);
+    }
+  } finally {
+    delete sendingStdin[rec.id];
   }
 }
 
@@ -573,10 +645,20 @@ function handleJumpSingle(nodeId: string): void {
                 :placeholder="t('exec.stdinPlaceholder')"
                 @keydown.enter.prevent="handleSendStdin(rec, false)"
               />
-              <button class="btn btn-sm btn-primary" @click="handleSendStdin(rec, false)">
+              <button
+                class="btn btn-sm btn-primary"
+                type="button"
+                :disabled="Boolean(sendingStdin[rec.id])"
+                @click="handleSendStdin(rec, false)"
+              >
                 {{ t("exec.sendStdin") }}
               </button>
-              <button class="btn btn-sm" @click="handleSendStdin(rec, true)">
+              <button
+                class="btn btn-sm"
+                type="button"
+                :disabled="Boolean(sendingStdin[rec.id])"
+                @click="handleSendStdin(rec, true)"
+              >
                 {{ t("exec.sendEof") }}
               </button>
             </div>
