@@ -837,6 +837,7 @@ export class NodeConnection {
     this.stopHeartbeat();
     this.cleanupSocketOnly();
     this.abortInFlightHttp();
+    this.httpBase = "";
     this.failAllPending("disconnected by user");
     this._activeTransport = undefined;
     this.setStatus("disconnected");

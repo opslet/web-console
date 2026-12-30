@@ -61,6 +61,33 @@ function sleepAbortable(ms: number, signal?: AbortSignal, cancelMsg = "transfer 
   });
 }
 
+interface LinkedAbortSignal {
+  signal: AbortSignal;
+  cleanup: () => void;
+}
+
+function linkAbortSignals(primary: AbortSignal, secondary?: AbortSignal): LinkedAbortSignal {
+  if (!secondary || primary === secondary) {
+    return { signal: primary, cleanup: () => {} };
+  }
+  const ac = new AbortController();
+  if (primary.aborted || secondary.aborted) {
+    ac.abort();
+    return { signal: ac.signal, cleanup: () => {} };
+  }
+  const cleanup = () => {
+    primary.removeEventListener("abort", onAbort);
+    secondary.removeEventListener("abort", onAbort);
+  };
+  const onAbort = () => {
+    cleanup();
+    ac.abort();
+  };
+  primary.addEventListener("abort", onAbort, { once: true });
+  secondary.addEventListener("abort", onAbort, { once: true });
+  return { signal: ac.signal, cleanup };
+}
+
 interface SignedReqInfo {
   headers: Record<string, string>;
   reqNonce: string;
@@ -103,6 +130,7 @@ export class SignedHttpClient {
   private readonly getHttpBase: () => string;
   private readonly encrypt: boolean;
   private clockOffsetMs = 0;
+  private sessionAbortController = new AbortController();
   private readonly activeControllers = new Set<AbortController>();
   private readonly activeXhrs = new Set<XMLHttpRequest>();
 
@@ -117,6 +145,13 @@ export class SignedHttpClient {
   }
 
   abortInFlight(): void {
+    const prev = this.sessionAbortController;
+    this.sessionAbortController = new AbortController();
+    try {
+      prev.abort();
+    } catch {
+      // ignore
+    }
     for (const ac of [...this.activeControllers]) {
       try {
         ac.abort();
@@ -259,10 +294,10 @@ export class SignedHttpClient {
     extraHeaders?: Record<string, string>;
     timeoutMs: number;
     parentSignal?: AbortSignal;
+    sessionSignal?: AbortSignal;
     op: string;
     timeoutMsg: string;
     cancelMsg: string;
-    precheckAbort?: boolean;
     onResponse: (ctx: {
       resp: Response;
       signed: SignedReqInfo;
@@ -272,101 +307,110 @@ export class SignedHttpClient {
       armTimer: () => void;
     }) => Promise<{ retry: true } | { retry: false; value: T }>;
   }): Promise<T> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (params.precheckAbort && params.parentSignal?.aborted) {
-        throw new OpsletError(ErrorCode.INTERNAL_ERROR, params.cancelMsg, params.op);
-      }
-      const reqNonce = genNonceHex();
-      const wireBytes =
-        params.plainBody !== undefined ? this.encryptReqBytes(params.plainBody, reqNonce) : undefined;
-      const contentSha256Hex =
-        wireBytes !== undefined && wireBytes.byteLength > 0
-          ? sha256BytesHex(wireBytes)
-          : EMPTY_SHA256_HEX;
-      const signed = this.signRequestHeaders(
-        params.method,
-        params.urlStr,
-        contentSha256Hex,
-        reqNonce,
-      );
-      const controller = new AbortController();
-      let timedOut = false;
-      this.activeControllers.add(controller);
-
-      const onParentAbort = () => controller.abort();
-      if (params.parentSignal?.aborted) {
-        controller.abort();
-      } else {
-        params.parentSignal?.addEventListener("abort", onParentAbort, { once: true });
-      }
-
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const armTimer = () => {
-        if (timer) clearTimeout(timer);
-        if (params.timeoutMs > 0) {
-          timer = setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-          }, params.timeoutMs);
-        }
-      };
-      armTimer();
-
-      try {
-        const headers: Record<string, string> = {
-          ...(params.extraHeaders ?? {}),
-          ...signed.headers,
-        };
-        if (this.encrypt && wireBytes !== undefined && wireBytes.byteLength > 0) {
-          headers["Content-Type"] = "application/octet-stream";
-        }
-        const bodyPayload: BodyInit | undefined =
-          wireBytes !== undefined
-            ? wireBytes.buffer instanceof ArrayBuffer &&
-              wireBytes.byteOffset === 0 &&
-              wireBytes.byteLength === wireBytes.buffer.byteLength
-              ? wireBytes.buffer
-              : new Uint8Array(wireBytes).buffer
-            : undefined;
-        const resp = await fetch(params.urlStr, {
-          method: params.method,
-          headers,
-          body: bodyPayload,
-          signal: controller.signal,
-        });
-        const outcome = await params.onResponse({
-          resp,
-          signed,
-          attempt,
-          controller,
-          isTimedOut: () => timedOut,
-          armTimer,
-        });
-        if (outcome.retry) {
-          continue;
-        }
-        return outcome.value;
-      } catch (err) {
-        if ((err as Error).name === "AbortError") {
-          throw new OpsletError(
-            timedOut ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
-            timedOut ? params.timeoutMsg : params.cancelMsg,
-            params.op,
-          );
-        }
-        throw err;
-      } finally {
-        if (timer) clearTimeout(timer);
-        params.parentSignal?.removeEventListener("abort", onParentAbort);
-        this.activeControllers.delete(controller);
-      }
-    }
-
-    throw new OpsletError(
-      ErrorCode.UNAUTHORIZED,
-      "unauthorized (check token and encrypt mode)",
-      params.op,
+    const sessionSig = params.sessionSignal ?? this.sessionAbortController.signal;
+    const { signal: effectiveSignal, cleanup: cleanupSignal } = linkAbortSignals(
+      sessionSig,
+      params.parentSignal,
     );
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (effectiveSignal.aborted) {
+          throw new OpsletError(ErrorCode.INTERNAL_ERROR, params.cancelMsg, params.op);
+        }
+        const reqNonce = genNonceHex();
+        const wireBytes =
+          params.plainBody !== undefined ? this.encryptReqBytes(params.plainBody, reqNonce) : undefined;
+        const contentSha256Hex =
+          wireBytes !== undefined && wireBytes.byteLength > 0
+            ? sha256BytesHex(wireBytes)
+            : EMPTY_SHA256_HEX;
+        const signed = this.signRequestHeaders(
+          params.method,
+          params.urlStr,
+          contentSha256Hex,
+          reqNonce,
+        );
+        const controller = new AbortController();
+        let timedOut = false;
+        this.activeControllers.add(controller);
+
+        const onParentAbort = () => controller.abort();
+        if (effectiveSignal.aborted) {
+          controller.abort();
+        } else {
+          effectiveSignal.addEventListener("abort", onParentAbort, { once: true });
+        }
+
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const armTimer = () => {
+          if (timer) clearTimeout(timer);
+          if (params.timeoutMs > 0) {
+            timer = setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, params.timeoutMs);
+          }
+        };
+        armTimer();
+
+        try {
+          const headers: Record<string, string> = {
+            ...(params.extraHeaders ?? {}),
+            ...signed.headers,
+          };
+          if (this.encrypt && wireBytes !== undefined && wireBytes.byteLength > 0) {
+            headers["Content-Type"] = "application/octet-stream";
+          }
+          const bodyPayload: BodyInit | undefined =
+            wireBytes !== undefined
+              ? wireBytes.buffer instanceof ArrayBuffer &&
+                wireBytes.byteOffset === 0 &&
+                wireBytes.byteLength === wireBytes.buffer.byteLength
+                ? wireBytes.buffer
+                : new Uint8Array(wireBytes).buffer
+              : undefined;
+          const resp = await fetch(params.urlStr, {
+            method: params.method,
+            headers,
+            body: bodyPayload,
+            signal: controller.signal,
+          });
+          const outcome = await params.onResponse({
+            resp,
+            signed,
+            attempt,
+            controller,
+            isTimedOut: () => timedOut,
+            armTimer,
+          });
+          if (outcome.retry) {
+            continue;
+          }
+          return outcome.value;
+        } catch (err) {
+          if ((err as Error).name === "AbortError") {
+            throw new OpsletError(
+              timedOut ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
+              timedOut ? params.timeoutMsg : params.cancelMsg,
+              params.op,
+            );
+          }
+          throw err;
+        } finally {
+          if (timer) clearTimeout(timer);
+          effectiveSignal.removeEventListener("abort", onParentAbort);
+          this.activeControllers.delete(controller);
+        }
+      }
+
+      throw new OpsletError(
+        ErrorCode.UNAUTHORIZED,
+        "unauthorized (check token and encrypt mode)",
+        params.op,
+      );
+    } finally {
+      cleanupSignal();
+    }
   }
 
   private async fetchSignedEnvelope(params: {
@@ -443,6 +487,7 @@ export class SignedHttpClient {
     bodyObj?: Record<string, unknown>;
     timeoutMs: number;
     parentSignal?: AbortSignal;
+    sessionSignal?: AbortSignal;
     op: string;
     timeoutMsg: string;
     cancelMsg: string;
@@ -458,10 +503,10 @@ export class SignedHttpClient {
       extraHeaders,
       timeoutMs: params.timeoutMs,
       parentSignal: params.parentSignal,
+      sessionSignal: params.sessionSignal,
       op: params.op,
       timeoutMsg: params.timeoutMsg,
       cancelMsg: params.cancelMsg,
-      precheckAbort: true,
       onResponse: async ({ resp, signed, attempt }) => {
         const raw = new Uint8Array(await resp.arrayBuffer());
         const respCheck = this.checkSignedResponse(
@@ -539,12 +584,13 @@ export class SignedHttpClient {
     });
   }
 
-  private async abortHttpUploadBestEffort(uploadId: string): Promise<void> {
+  private async abortHttpUploadBestEffort(uploadId: string, sessionSignal?: AbortSignal): Promise<void> {
     try {
       await this.fetchSignedJson({
         method: "DELETE",
         urlStr: `${this.getHttpBase()}/v1/file/upload/${encodeURIComponent(uploadId)}`,
         timeoutMs: 5000,
+        sessionSignal,
         op: "file.put",
         timeoutMsg: "upload abort timed out",
         cancelMsg: "upload abort cancelled",
@@ -555,310 +601,332 @@ export class SignedHttpClient {
   }
 
   async putFileHttp(file: Blob, opts: PutFileOptions): Promise<PutFileResult> {
-    if (opts.signal?.aborted) {
-      throw new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put");
-    }
-
-    const total = file.size;
-    const initialMtime =
-      typeof File !== "undefined" && file instanceof File ? file.lastModified : undefined;
-    const idleTimeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : 30000;
-    const startTs = Date.now();
-
-    const initBody: Record<string, unknown> = {
-      path: opts.remotePath,
-      size: total,
-      overwrite: opts.overwrite ?? true,
+    const sessionSignal = this.sessionAbortController.signal;
+    const opLink = linkAbortSignals(sessionSignal, opts.signal);
+    const opSignal = opLink.signal;
+    const checkAborted = () => {
+      if (opSignal.aborted) {
+        throw new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put");
+      }
     };
-    if (opts.mode !== undefined) initBody.mode = opts.mode;
-    if (initialMtime !== undefined) initBody.mtime_ms = Math.trunc(initialMtime);
-    if (opts.resumeId) initBody.resume_id = opts.resumeId;
-    if (opts.segmentSize !== undefined) initBody.segment_size = opts.segmentSize;
-
-    const initResp = await this.fetchSignedJson({
-      method: "POST",
-      urlStr: `${this.getHttpBase()}/v1/file/upload/init`,
-      bodyObj: initBody,
-      timeoutMs: idleTimeoutMs,
-      parentSignal: opts.signal,
-      op: "file.put",
-      timeoutMsg: "HTTP upload init timed out",
-      cancelMsg: "upload cancelled by user",
-    });
-
-    const uploadId = typeof initResp.upload_id === "string" ? initResp.upload_id : "";
-    if (!uploadId) {
-      throw new OpsletError(
-        ErrorCode.INTERNAL_ERROR,
-        "upload init response missing upload_id",
-        "file.put",
-      );
-    }
-    const resumeId = typeof initResp.resume_id === "string" ? initResp.resume_id : undefined;
-    let offset =
-      typeof initResp.offset === "number" && Number.isSafeInteger(initResp.offset)
-        ? initResp.offset
-        : 0;
-    if (offset < 0 || offset > total) {
-      throw new OpsletError(
-        ErrorCode.INTERNAL_ERROR,
-        `invalid upload init offset ${offset} for file size ${total}`,
-        "file.put",
-      );
-    }
-    const rawSegSize =
-      typeof initResp.segment_size === "number" && initResp.segment_size > 0
-        ? initResp.segment_size
-        : HTTP_UPLOAD_SEGMENT_BYTES;
-    const segmentSize = Math.max(65536, Math.min(HTTP_UPLOAD_SEGMENT_BYTES, rawSegSize));
-    const baseOffset = offset;
-
-    opts.onProgress?.({
-      phase: "transferring",
-      loaded: offset,
-      total,
-      speedBps: 0,
-      transport: "http",
-    });
 
     try {
-      while (offset < total) {
-        if (opts.signal?.aborted) {
-          throw new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put");
-        }
-        const segEnd = Math.min(offset + segmentSize, total);
-        const expectedSegLen = segEnd - offset;
-        let segBuf: ArrayBuffer;
-        try {
-          segBuf = await file.slice(offset, segEnd).arrayBuffer();
-        } catch (err) {
-          const name = err instanceof Error ? err.name : "";
-          if (name === "NotReadableError" || name === "NotFoundError") {
-            throw new OpsletError(
-              ErrorCode.CONFLICT,
-              "local source file modified or unreadable during upload",
-              "file.put",
-            );
-          }
-          throw err;
-        }
-        const segBytes = new Uint8Array(segBuf);
-        if (segBytes.byteLength !== expectedSegLen) {
-          throw new OpsletError(
-            ErrorCode.CONFLICT,
-            "local source file truncated during upload",
-            "file.put",
-          );
-        }
-        const plainSegSha = this.encrypt ? "" : await sha256BufferHex(segBytes);
-        const segUrl = `${this.getHttpBase()}/v1/file/upload/${encodeURIComponent(uploadId)}?offset=${offset}`;
+      checkAborted();
 
-        let segDone = false;
-        let lastErr: unknown;
-        for (let segAttempt = 0; segAttempt < HTTP_SEG_MAX_RETRIES && !segDone; segAttempt += 1) {
-          if (segAttempt > 0) {
-            await sleepAbortable(
-              Math.min(4000, 500 * (1 << (segAttempt - 1))),
-              opts.signal,
-              "upload cancelled by user",
-            );
-          }
-          try {
-            let status = 0;
-            let bodyText = "";
-            for (let skewAttempt = 0; skewAttempt < 2; skewAttempt += 1) {
-              const reqNonce = genNonceHex();
-              const wireSeg = this.encrypt ? this.encryptReqBytes(segBytes, reqNonce) : segBytes;
-              const segSha = this.encrypt ? await sha256BufferHex(wireSeg) : plainSegSha;
-              const signed = this.signRequestHeaders("PUT", segUrl, segSha, reqNonce);
-              const headers: Record<string, string> = {
-                ...signed.headers,
-              };
-              const res =
-                typeof XMLHttpRequest !== "undefined"
-                  ? await this.putSegXhr(
-                      segUrl,
-                      wireSeg,
-                      offset,
-                      baseOffset,
-                      total,
-                      startTs,
-                      headers,
-                      idleTimeoutMs,
-                      opts,
-                    )
-                  : await this.putSegFetch(
-                      segUrl,
-                      wireSeg,
-                      offset,
-                      baseOffset,
-                      total,
-                      startTs,
-                      headers,
-                      idleTimeoutMs,
-                      opts,
-                    );
-              const respCheck = this.checkSignedResponse(
-                res.status,
-                "PUT",
-                signed.reqPath,
-                signed.rawQuery,
-                signed.reqNonce,
-                res.getHeader,
-                res.bodySha256,
-                "file.put",
-                skewAttempt === 0,
-              );
-              if (respCheck.retrySkew) {
-                continue;
-              }
-              const plainResp = this.decryptRespBytes(
-                res.bodyBytes,
-                signed.reqNonce,
-                respCheck.respNonce,
-                "file.put",
-              );
-              status = res.status;
-              bodyText = utf8Decode(plainResp);
-              break;
-            }
-
-            if (status === 409) {
-              // Forward-only offset resync from server's confirmed offset
-              let parsed409: Record<string, unknown> = {};
-              try {
-                parsed409 = JSON.parse(bodyText) as Record<string, unknown>;
-              } catch {
-                // ignore
-              }
-              if (
-                typeof parsed409.offset === "number" &&
-                Number.isSafeInteger(parsed409.offset) &&
-                parsed409.offset > offset &&
-                parsed409.offset <= total
-              ) {
-                offset = parsed409.offset;
-                segDone = true;
-                break;
-              }
-              throw parseHttpFileError(status, bodyText, "file.put");
-            }
-
-            if (status < 200 || status >= 300) {
-              throw parseHttpFileError(status, bodyText, "file.put");
-            }
-
-            let parsed: Record<string, unknown> = {};
-            try {
-              parsed = JSON.parse(bodyText) as Record<string, unknown>;
-            } catch {
-              // ignore
-            }
-            const nextOff =
-              typeof parsed.offset === "number" && Number.isSafeInteger(parsed.offset)
-                ? parsed.offset
-                : segEnd;
-            if (nextOff !== segEnd) {
-              throw new OpsletError(
-                ErrorCode.INTERNAL_ERROR,
-                `unexpected upload offset: expected ${segEnd}, got ${nextOff}`,
-                "file.put",
-              );
-            }
-            offset = nextOff;
-            const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
-            opts.onProgress?.({
-              phase: "transferring",
-              loaded: offset,
-              total,
-              speedBps: Math.max(0, offset - baseOffset) / elapsed,
-              transport: "http",
-            });
-            segDone = true;
-          } catch (err) {
-            lastErr = err;
-            if (
-              opts.signal?.aborted ||
-              segAttempt + 1 >= HTTP_SEG_MAX_RETRIES ||
-              !isRetryableHttpError(err)
-            ) {
-              throw err;
-            }
-          }
-        }
-        if (!segDone) {
-          throw lastErr ?? new OpsletError(ErrorCode.INTERNAL_ERROR, "HTTP segment upload failed", "file.put");
-        }
-      }
-
-      // Source consistency check at EOF
-      const curMtime =
+      const total = file.size;
+      const initialMtime =
         typeof File !== "undefined" && file instanceof File ? file.lastModified : undefined;
-      if (
-        file.size !== total ||
-        (initialMtime !== undefined && curMtime !== undefined && curMtime !== initialMtime)
-      ) {
-        throw new OpsletError(
-          ErrorCode.CONFLICT,
-          "local source file modified during upload",
-          "file.put",
-        );
-      }
+      const idleTimeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : 30000;
+      const startTs = Date.now();
 
-      opts.onProgress?.({
-        phase: "verifying",
-        loaded: total,
-        total,
-        speedBps: Math.max(0, total - baseOffset) / Math.max((Date.now() - startTs) / 1000, 0.001),
-        transport: "http",
-      });
+      const initBody: Record<string, unknown> = {
+        path: opts.remotePath,
+        size: total,
+        overwrite: opts.overwrite ?? true,
+      };
+      if (opts.mode !== undefined) initBody.mode = opts.mode;
+      if (initialMtime !== undefined) initBody.mtime_ms = Math.trunc(initialMtime);
+      if (opts.resumeId) initBody.resume_id = opts.resumeId;
+      if (opts.segmentSize !== undefined) initBody.segment_size = opts.segmentSize;
 
-      const commitBody: Record<string, unknown> = { size: total };
-      if (initialMtime !== undefined) commitBody.mtime_ms = Math.trunc(initialMtime);
-
-      const commitResp = await this.fetchSignedJson({
+      const initResp = await this.fetchSignedJson({
         method: "POST",
-        urlStr: `${this.getHttpBase()}/v1/file/upload/${encodeURIComponent(uploadId)}/commit`,
-        bodyObj: commitBody,
+        urlStr: `${this.getHttpBase()}/v1/file/upload/init`,
+        bodyObj: initBody,
         timeoutMs: idleTimeoutMs,
-        parentSignal: opts.signal,
+        parentSignal: opSignal,
+        sessionSignal: opSignal,
         op: "file.put",
-        timeoutMsg: "HTTP upload commit timed out",
+        timeoutMsg: "HTTP upload init timed out",
         cancelMsg: "upload cancelled by user",
       });
 
-      const remoteSize = typeof commitResp.size === "number" ? commitResp.size : total;
-      if (remoteSize !== total) {
+      const uploadId = typeof initResp.upload_id === "string" ? initResp.upload_id : "";
+      if (!uploadId) {
         throw new OpsletError(
-          ErrorCode.CHECKSUM_MISMATCH,
-          `upload commit size mismatch: expected ${total}, got ${remoteSize}`,
+          ErrorCode.INTERNAL_ERROR,
+          "upload init response missing upload_id",
           "file.put",
         );
       }
+      const resumeId = typeof initResp.resume_id === "string" ? initResp.resume_id : undefined;
+      let offset =
+        typeof initResp.offset === "number" && Number.isSafeInteger(initResp.offset)
+          ? initResp.offset
+          : 0;
+      if (offset < 0 || offset > total) {
+        throw new OpsletError(
+          ErrorCode.INTERNAL_ERROR,
+          `invalid upload init offset ${offset} for file size ${total}`,
+          "file.put",
+        );
+      }
+      const rawSegSize =
+        typeof initResp.segment_size === "number" && initResp.segment_size > 0
+          ? initResp.segment_size
+          : HTTP_UPLOAD_SEGMENT_BYTES;
+      const segmentSize = Math.max(65536, Math.min(HTTP_UPLOAD_SEGMENT_BYTES, rawSegSize));
+      const baseOffset = offset;
 
-      const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
       opts.onProgress?.({
-        phase: "done",
-        loaded: total,
+        phase: "transferring",
+        loaded: offset,
         total,
-        speedBps: Math.max(0, total - baseOffset) / elapsed,
+        speedBps: 0,
         transport: "http",
       });
 
-      return {
-        size: total,
-        verified: true,
-        transport: "http",
-        xferId: uploadId,
-        resumeId,
-      };
-    } catch (err) {
-      // Abort session cleanly on user cancel or non-resumable conflict
-      const isCancelled = opts.signal?.aborted || (err instanceof OpsletError && err.code === ErrorCode.CONFLICT);
-      if (isCancelled) {
-        void this.abortHttpUploadBestEffort(uploadId);
+      try {
+        checkAborted();
+        while (offset < total) {
+          checkAborted();
+          const segEnd = Math.min(offset + segmentSize, total);
+          const expectedSegLen = segEnd - offset;
+          let segBuf: ArrayBuffer;
+          try {
+            segBuf = await file.slice(offset, segEnd).arrayBuffer();
+          } catch (err) {
+            const name = err instanceof Error ? err.name : "";
+            if (name === "NotReadableError" || name === "NotFoundError") {
+              throw new OpsletError(
+                ErrorCode.CONFLICT,
+                "local source file modified or unreadable during upload",
+                "file.put",
+              );
+            }
+            throw err;
+          }
+          checkAborted();
+          const segBytes = new Uint8Array(segBuf);
+          if (segBytes.byteLength !== expectedSegLen) {
+            throw new OpsletError(
+              ErrorCode.CONFLICT,
+              "local source file truncated during upload",
+              "file.put",
+            );
+          }
+          const plainSegSha = this.encrypt ? "" : await sha256BufferHex(segBytes);
+          checkAborted();
+          const segUrl = `${this.getHttpBase()}/v1/file/upload/${encodeURIComponent(uploadId)}?offset=${offset}`;
+
+          let segDone = false;
+          let lastErr: unknown;
+          for (let segAttempt = 0; segAttempt < HTTP_SEG_MAX_RETRIES && !segDone; segAttempt += 1) {
+            if (segAttempt > 0) {
+              await sleepAbortable(
+                Math.min(4000, 500 * (1 << (segAttempt - 1))),
+                opSignal,
+                "upload cancelled by user",
+              );
+            }
+            checkAborted();
+            try {
+              let status = 0;
+              let bodyText = "";
+              for (let skewAttempt = 0; skewAttempt < 2; skewAttempt += 1) {
+                checkAborted();
+                const reqNonce = genNonceHex();
+                const wireSeg = this.encrypt ? this.encryptReqBytes(segBytes, reqNonce) : segBytes;
+                const segSha = this.encrypt ? await sha256BufferHex(wireSeg) : plainSegSha;
+                checkAborted();
+                const signed = this.signRequestHeaders("PUT", segUrl, segSha, reqNonce);
+                const headers: Record<string, string> = {
+                  ...signed.headers,
+                };
+                const res =
+                  typeof XMLHttpRequest !== "undefined"
+                    ? await this.putSegXhr(
+                        segUrl,
+                        wireSeg,
+                        offset,
+                        baseOffset,
+                        total,
+                        startTs,
+                        headers,
+                        idleTimeoutMs,
+                        opts,
+                        opSignal,
+                      )
+                    : await this.putSegFetch(
+                        segUrl,
+                        wireSeg,
+                        offset,
+                        baseOffset,
+                        total,
+                        startTs,
+                        headers,
+                        idleTimeoutMs,
+                        opts,
+                        opSignal,
+                      );
+                const respCheck = this.checkSignedResponse(
+                  res.status,
+                  "PUT",
+                  signed.reqPath,
+                  signed.rawQuery,
+                  signed.reqNonce,
+                  res.getHeader,
+                  res.bodySha256,
+                  "file.put",
+                  skewAttempt === 0,
+                );
+                if (respCheck.retrySkew) {
+                  continue;
+                }
+                const plainResp = this.decryptRespBytes(
+                  res.bodyBytes,
+                  signed.reqNonce,
+                  respCheck.respNonce,
+                  "file.put",
+                );
+                status = res.status;
+                bodyText = utf8Decode(plainResp);
+                break;
+              }
+
+              if (status === 409) {
+                // Forward-only offset resync from server's confirmed offset
+                let parsed409: Record<string, unknown> = {};
+                try {
+                  parsed409 = JSON.parse(bodyText) as Record<string, unknown>;
+                } catch {
+                  // ignore
+                }
+                if (
+                  typeof parsed409.offset === "number" &&
+                  Number.isSafeInteger(parsed409.offset) &&
+                  parsed409.offset > offset &&
+                  parsed409.offset <= total
+                ) {
+                  offset = parsed409.offset;
+                  segDone = true;
+                  break;
+                }
+                throw parseHttpFileError(status, bodyText, "file.put");
+              }
+
+              if (status < 200 || status >= 300) {
+                throw parseHttpFileError(status, bodyText, "file.put");
+              }
+
+              let parsed: Record<string, unknown> = {};
+              try {
+                parsed = JSON.parse(bodyText) as Record<string, unknown>;
+              } catch {
+                // ignore
+              }
+              const nextOff =
+                typeof parsed.offset === "number" && Number.isSafeInteger(parsed.offset)
+                  ? parsed.offset
+                  : segEnd;
+              if (nextOff !== segEnd) {
+                throw new OpsletError(
+                  ErrorCode.INTERNAL_ERROR,
+                  `unexpected upload offset: expected ${segEnd}, got ${nextOff}`,
+                  "file.put",
+                );
+              }
+              offset = nextOff;
+              const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
+              opts.onProgress?.({
+                phase: "transferring",
+                loaded: offset,
+                total,
+                speedBps: Math.max(0, offset - baseOffset) / elapsed,
+                transport: "http",
+              });
+              segDone = true;
+            } catch (err) {
+              lastErr = err;
+              if (
+                opSignal.aborted ||
+                segAttempt + 1 >= HTTP_SEG_MAX_RETRIES ||
+                !isRetryableHttpError(err)
+              ) {
+                throw err;
+              }
+            }
+          }
+          if (!segDone) {
+            throw lastErr ?? new OpsletError(ErrorCode.INTERNAL_ERROR, "HTTP segment upload failed", "file.put");
+          }
+        }
+
+        checkAborted();
+
+        // Source consistency check at EOF
+        const curMtime =
+          typeof File !== "undefined" && file instanceof File ? file.lastModified : undefined;
+        if (
+          file.size !== total ||
+          (initialMtime !== undefined && curMtime !== undefined && curMtime !== initialMtime)
+        ) {
+          throw new OpsletError(
+            ErrorCode.CONFLICT,
+            "local source file modified during upload",
+            "file.put",
+          );
+        }
+
+        opts.onProgress?.({
+          phase: "verifying",
+          loaded: total,
+          total,
+          speedBps: Math.max(0, total - baseOffset) / Math.max((Date.now() - startTs) / 1000, 0.001),
+          transport: "http",
+        });
+
+        const commitBody: Record<string, unknown> = { size: total };
+        if (initialMtime !== undefined) commitBody.mtime_ms = Math.trunc(initialMtime);
+
+        const commitResp = await this.fetchSignedJson({
+          method: "POST",
+          urlStr: `${this.getHttpBase()}/v1/file/upload/${encodeURIComponent(uploadId)}/commit`,
+          bodyObj: commitBody,
+          timeoutMs: idleTimeoutMs,
+          parentSignal: opSignal,
+          sessionSignal: opSignal,
+          op: "file.put",
+          timeoutMsg: "HTTP upload commit timed out",
+          cancelMsg: "upload cancelled by user",
+        });
+
+        const remoteSize = typeof commitResp.size === "number" ? commitResp.size : total;
+        if (remoteSize !== total) {
+          throw new OpsletError(
+            ErrorCode.CHECKSUM_MISMATCH,
+            `upload commit size mismatch: expected ${total}, got ${remoteSize}`,
+            "file.put",
+          );
+        }
+
+        const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
+        opts.onProgress?.({
+          phase: "done",
+          loaded: total,
+          total,
+          speedBps: Math.max(0, total - baseOffset) / elapsed,
+          transport: "http",
+        });
+
+        return {
+          size: total,
+          verified: true,
+          transport: "http",
+          xferId: uploadId,
+          resumeId,
+        };
+      } catch (err) {
+        // Abort session cleanly on user cancel or non-resumable conflict,
+        // but skip cleanup RPC if the client session itself was aborted/disconnected.
+        const isCancelled = Boolean(opts.signal?.aborted) || (err instanceof OpsletError && err.code === ErrorCode.CONFLICT);
+        if (isCancelled && !sessionSignal.aborted) {
+          void this.abortHttpUploadBestEffort(uploadId, sessionSignal);
+        }
+        throw err;
       }
-      throw err;
+    } finally {
+      opLink.cleanup();
     }
   }
 
@@ -872,20 +940,14 @@ export class SignedHttpClient {
     headers: Record<string, string>,
     idleTimeoutMs: number,
     opts: PutFileOptions,
+    signal: AbortSignal | undefined = opts.signal,
   ): Promise<RawHttpResponse> {
     return new Promise((resolve, reject) => {
-      if (opts.signal?.aborted) {
+      if (signal?.aborted) {
         reject(new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put"));
         return;
       }
       const xhr = new XMLHttpRequest();
-      this.activeXhrs.add(xhr);
-      xhr.open("PUT", url, true);
-      xhr.responseType = "arraybuffer";
-      for (const [k, v] of Object.entries(headers)) {
-        xhr.setRequestHeader(k, v);
-      }
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
       let timedOut = false;
       let idleTimer: ReturnType<typeof setTimeout> | undefined;
       const armIdleTimer = () => {
@@ -898,65 +960,78 @@ export class SignedHttpClient {
         }
       };
 
+      const onAbort = () => {
+        xhr.abort();
+      };
+
       const cleanup = () => {
         if (idleTimer) {
           clearTimeout(idleTimer);
           idleTimer = undefined;
         }
-        opts.signal?.removeEventListener("abort", onAbort);
+        signal?.removeEventListener("abort", onAbort);
         this.activeXhrs.delete(xhr);
       };
 
-      const onAbort = () => {
-        xhr.abort();
-      };
-      opts.signal?.addEventListener("abort", onAbort, { once: true });
-
-      xhr.upload.onprogress = (ev: ProgressEvent) => {
-        armIdleTimer();
-        const loaded = Math.min(totalSize, segOffset + ev.loaded);
-        const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
-        opts.onProgress?.({
-          phase: "transferring",
-          loaded,
-          total: totalSize,
-          speedBps: Math.max(0, loaded - baseOffset) / elapsed,
-          transport: "http",
-        });
-      };
-
-      xhr.onload = () => {
-        cleanup();
-        const raw =
-          xhr.response instanceof ArrayBuffer
-            ? new Uint8Array(xhr.response)
-            : utf8Encode(typeof xhr.response === "string" ? xhr.response : "");
-        resolve({
-          status: xhr.status,
-          bodyBytes: raw,
-          bodySha256: sha256BytesHex(raw),
-          getHeader: (name: string) => xhr.getResponseHeader(name),
-        });
-      };
-      xhr.onerror = () => {
-        cleanup();
-        reject(new OpsletError(ErrorCode.INTERNAL_ERROR, "network error during HTTP upload", "file.put"));
-      };
-      xhr.ontimeout = () => {
-        cleanup();
-        reject(new OpsletError(ErrorCode.TIMEOUT, "HTTP upload timed out", "file.put"));
-      };
-      xhr.onabort = () => {
-        cleanup();
-        if (timedOut) {
-          reject(new OpsletError(ErrorCode.TIMEOUT, "HTTP upload idle timeout", "file.put"));
-          return;
+      try {
+        this.activeXhrs.add(xhr);
+        xhr.open("PUT", url, true);
+        xhr.responseType = "arraybuffer";
+        for (const [k, v] of Object.entries(headers)) {
+          xhr.setRequestHeader(k, v);
         }
-        reject(new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put"));
-      };
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
 
-      armIdleTimer();
-      xhr.send(segBytes as unknown as XMLHttpRequestBodyInit);
+        xhr.upload.onprogress = (ev: ProgressEvent) => {
+          armIdleTimer();
+          const loaded = Math.min(totalSize, segOffset + ev.loaded);
+          const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
+          opts.onProgress?.({
+            phase: "transferring",
+            loaded,
+            total: totalSize,
+            speedBps: Math.max(0, loaded - baseOffset) / elapsed,
+            transport: "http",
+          });
+        };
+
+        xhr.onload = () => {
+          cleanup();
+          const raw =
+            xhr.response instanceof ArrayBuffer
+              ? new Uint8Array(xhr.response)
+              : utf8Encode(typeof xhr.response === "string" ? xhr.response : "");
+          resolve({
+            status: xhr.status,
+            bodyBytes: raw,
+            bodySha256: sha256BytesHex(raw),
+            getHeader: (name: string) => xhr.getResponseHeader(name),
+          });
+        };
+        xhr.onerror = () => {
+          cleanup();
+          reject(new OpsletError(ErrorCode.INTERNAL_ERROR, "network error during HTTP upload", "file.put"));
+        };
+        xhr.ontimeout = () => {
+          cleanup();
+          reject(new OpsletError(ErrorCode.TIMEOUT, "HTTP upload timed out", "file.put"));
+        };
+        xhr.onabort = () => {
+          cleanup();
+          if (timedOut) {
+            reject(new OpsletError(ErrorCode.TIMEOUT, "HTTP upload idle timeout", "file.put"));
+            return;
+          }
+          reject(new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put"));
+        };
+
+        signal?.addEventListener("abort", onAbort, { once: true });
+        armIdleTimer();
+        xhr.send(segBytes as unknown as XMLHttpRequestBodyInit);
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
     });
   }
 
@@ -970,15 +1045,16 @@ export class SignedHttpClient {
     headers: Record<string, string>,
     idleTimeoutMs: number,
     opts: PutFileOptions,
+    signal: AbortSignal | undefined = opts.signal,
   ): Promise<RawHttpResponse> {
-    if (opts.signal?.aborted) {
+    if (signal?.aborted) {
       throw new OpsletError(ErrorCode.INTERNAL_ERROR, "upload cancelled by user", "file.put");
     }
     const controller = new AbortController();
     let timedOut = false;
     this.activeControllers.add(controller);
     const onAbort = () => controller.abort();
-    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (idleTimeoutMs > 0) {
       timer = setTimeout(() => {
@@ -1029,7 +1105,7 @@ export class SignedHttpClient {
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
-      opts.signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       this.activeControllers.delete(controller);
     }
   }
@@ -1075,6 +1151,14 @@ export class SignedHttpClient {
               hasher.update(value);
               const plain = decryptStream ? decryptStream.process(value) : value;
               await sink.write(plain);
+              if (controller.signal.aborted) {
+                await reader.cancel().catch(() => {});
+                throw new OpsletError(
+                  isTimedOut() ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
+                  isTimedOut() ? "HTTP download timed out" : "download cancelled by user",
+                  "file.get",
+                );
+              }
               received += value.byteLength;
               const elapsed = Math.max((Date.now() - params.startTs) / 1000, 0.001);
               params.onProgress?.({
@@ -1086,11 +1170,25 @@ export class SignedHttpClient {
               });
             }
           }
+          if (controller.signal.aborted) {
+            throw new OpsletError(
+              isTimedOut() ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
+              isTimedOut() ? "HTTP download timed out" : "download cancelled by user",
+              "file.get",
+            );
+          }
         } finally {
           reader.releaseLock();
         }
       } else {
         const ab = await resp.arrayBuffer();
+        if (controller.signal.aborted) {
+          throw new OpsletError(
+            isTimedOut() ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
+            isTimedOut() ? "HTTP download timed out" : "download cancelled by user",
+            "file.get",
+          );
+        }
         const bytes = new Uint8Array(ab);
         if (sink.maxBytes !== undefined && baseOffset + bytes.byteLength > sink.maxBytes) {
           throw makeDownloadSizeLimitError(baseOffset + bytes.byteLength, sink.maxBytes);
@@ -1099,6 +1197,13 @@ export class SignedHttpClient {
           hasher.update(bytes);
           const plain = decryptStream ? decryptStream.process(bytes) : bytes;
           await sink.write(plain);
+          if (controller.signal.aborted) {
+            throw new OpsletError(
+              isTimedOut() ? ErrorCode.TIMEOUT : ErrorCode.INTERNAL_ERROR,
+              isTimedOut() ? "HTTP download timed out" : "download cancelled by user",
+              "file.get",
+            );
+          }
           received = bytes.byteLength;
         }
       }
@@ -1110,159 +1215,174 @@ export class SignedHttpClient {
   }
 
   async getFileHttp(opts: GetFileOptions): Promise<GetFileResult> {
-    if (opts.signal?.aborted) {
-      throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
-    }
-    const url = `${this.getHttpBase()}/v1/file?path=${encodeURIComponent(opts.remotePath)}`;
-    const startTs = Date.now();
-    const idleTimeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : 30000;
-    const ownsSink = !opts.sink;
-    const sink: FileSink =
-      opts.sink ??
-      new MemoryBlobSink(
-        opts.maxBytes !== undefined && opts.maxBytes > 0
-          ? opts.maxBytes
-          : MAX_BROWSER_DOWNLOAD_BYTES,
-      );
+    const sessionSignal = this.sessionAbortController.signal;
+    const opLink = linkAbortSignals(sessionSignal, opts.signal);
+    const opSignal = opLink.signal;
 
     try {
-      const outcome = await this.runFetchWithRetry<
-        { fallbackToRange: true } | { fallbackToRange: false; result: GetFileResult }
-      >({
-        method: "GET",
-        urlStr: url,
-        timeoutMs: idleTimeoutMs,
-        parentSignal: opts.signal,
-        op: "file.get",
-        timeoutMsg: "HTTP download timed out",
-        cancelMsg: "download cancelled by user",
-        precheckAbort: true,
-        onResponse: async ({ resp, signed, attempt, controller, isTimedOut, armTimer }) => {
-          if (!resp.ok) {
-            const raw = new Uint8Array(await resp.arrayBuffer());
-            const respCheck = this.checkSignedResponse(
+      if (opSignal.aborted) {
+        throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
+      }
+      const url = `${this.getHttpBase()}/v1/file?path=${encodeURIComponent(opts.remotePath)}`;
+      const startTs = Date.now();
+      const idleTimeoutMs = opts.timeoutMs !== undefined ? opts.timeoutMs : 30000;
+      const ownsSink = !opts.sink;
+      const sink: FileSink =
+        opts.sink ??
+        new MemoryBlobSink(
+          opts.maxBytes !== undefined && opts.maxBytes > 0
+            ? opts.maxBytes
+            : MAX_BROWSER_DOWNLOAD_BYTES,
+        );
+
+      try {
+        const outcome = await this.runFetchWithRetry<
+          { fallbackToRange: true } | { fallbackToRange: false; result: GetFileResult }
+        >({
+          method: "GET",
+          urlStr: url,
+          timeoutMs: idleTimeoutMs,
+          parentSignal: opSignal,
+          sessionSignal: opSignal,
+          op: "file.get",
+          timeoutMsg: "HTTP download timed out",
+          cancelMsg: "download cancelled by user",
+          onResponse: async ({ resp, signed, attempt, controller, isTimedOut, armTimer }) => {
+            if (!resp.ok) {
+              const raw = new Uint8Array(await resp.arrayBuffer());
+              const respCheck = this.checkSignedResponse(
+                resp.status,
+                "GET",
+                signed.reqPath,
+                signed.rawQuery,
+                signed.reqNonce,
+                (name) => resp.headers.get(name),
+                sha256BytesHex(raw),
+                "file.get",
+                attempt === 0,
+              );
+              if (respCheck.retrySkew) {
+                return { retry: true };
+              }
+              if (resp.status === 413) {
+                return { retry: false, value: { fallbackToRange: true } };
+              }
+              const plain = this.decryptRespBytes(raw, signed.reqNonce, respCheck.respNonce, "file.get");
+              throw parseHttpFileError(resp.status, utf8Decode(plain), "file.get");
+            }
+
+            const headerCheck = this.checkSignedResponse(
               resp.status,
               "GET",
               signed.reqPath,
               signed.rawQuery,
               signed.reqNonce,
               (name) => resp.headers.get(name),
-              sha256BytesHex(raw),
+              undefined,
               "file.get",
-              attempt === 0,
+              false,
             );
-            if (respCheck.retrySkew) {
-              return { retry: true };
+
+            const clHeader = resp.headers.get("Content-Length");
+            const expectedLen =
+              clHeader !== null && /^\d+$/.test(clHeader.trim())
+                ? Number.parseInt(clHeader.trim(), 10)
+                : undefined;
+            if (
+              expectedLen !== undefined &&
+              sink.maxBytes !== undefined &&
+              expectedLen > sink.maxBytes
+            ) {
+              await resp.body?.cancel().catch(() => {});
+              controller.abort();
+              throw makeDownloadSizeLimitError(expectedLen, sink.maxBytes);
             }
-            if (resp.status === 413) {
-              return { retry: false, value: { fallbackToRange: true } };
+
+            const expectedChunkSha = headerCheck.contentSha256;
+            const decryptStream = this.createRespDecryptStream(
+              signed.reqNonce,
+              headerCheck.respNonce,
+              "file.get",
+            );
+
+            const hasher = new Sha256();
+            const received = await this.readResponseIntoSink({
+              resp,
+              controller,
+              isTimedOut,
+              armIdleTimer: armTimer,
+              sink,
+              baseOffset: 0,
+              totalForProgress: expectedLen,
+              startTs,
+              hasher,
+              decryptStream,
+              onProgress: opts.onProgress,
+            });
+
+            if (expectedLen !== undefined && received !== expectedLen) {
+              throw new OpsletError(
+                ErrorCode.CHECKSUM_MISMATCH,
+                `download truncated: expected ${expectedLen} bytes, received ${received}`,
+                "file.get",
+              );
             }
-            const plain = this.decryptRespBytes(raw, signed.reqNonce, respCheck.respNonce, "file.get");
-            throw parseHttpFileError(resp.status, utf8Decode(plain), "file.get");
-          }
 
-          const headerCheck = this.checkSignedResponse(
-            resp.status,
-            "GET",
-            signed.reqPath,
-            signed.rawQuery,
-            signed.reqNonce,
-            (name) => resp.headers.get(name),
-            undefined,
-            "file.get",
-            false,
-          );
+            const actualSha = hasher.digestHex();
+            if (expectedChunkSha && !ctEqual(actualSha, expectedChunkSha)) {
+              throw new OpsletError(
+                ErrorCode.CHECKSUM_MISMATCH,
+                "download body SHA-256 mismatch",
+                "file.get",
+              );
+            }
 
-          const clHeader = resp.headers.get("Content-Length");
-          const expectedLen =
-            clHeader !== null && /^\d+$/.test(clHeader.trim())
-              ? Number.parseInt(clHeader.trim(), 10)
-              : undefined;
-          if (
-            expectedLen !== undefined &&
-            sink.maxBytes !== undefined &&
-            expectedLen > sink.maxBytes
-          ) {
-            await resp.body?.cancel().catch(() => {});
-            controller.abort();
-            throw makeDownloadSizeLimitError(expectedLen, sink.maxBytes);
-          }
+            if (opSignal.aborted) {
+              throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
+            }
 
-          const expectedChunkSha = headerCheck.contentSha256;
-          const decryptStream = this.createRespDecryptStream(
-            signed.reqNonce,
-            headerCheck.respNonce,
-            "file.get",
-          );
+            await sink.close();
+            const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
+            opts.onProgress?.({
+              phase: "done",
+              loaded: received,
+              total: expectedLen ?? received,
+              speedBps: received / elapsed,
+              transport: "http",
+            });
 
-          const hasher = new Sha256();
-          const received = await this.readResponseIntoSink({
-            resp,
-            controller,
-            isTimedOut,
-            armIdleTimer: armTimer,
-            sink,
-            baseOffset: 0,
-            totalForProgress: expectedLen,
-            startTs,
-            hasher,
-            decryptStream,
-            onProgress: opts.onProgress,
-          });
-
-          if (expectedLen !== undefined && received !== expectedLen) {
-            throw new OpsletError(
-              ErrorCode.CHECKSUM_MISMATCH,
-              `download truncated: expected ${expectedLen} bytes, received ${received}`,
-              "file.get",
-            );
-          }
-
-          const actualSha = hasher.digestHex();
-          if (expectedChunkSha && !ctEqual(actualSha, expectedChunkSha)) {
-            throw new OpsletError(
-              ErrorCode.CHECKSUM_MISMATCH,
-              "download body SHA-256 mismatch",
-              "file.get",
-            );
-          }
-
-          await sink.close();
-          const elapsed = Math.max((Date.now() - startTs) / 1000, 0.001);
-          opts.onProgress?.({
-            phase: "done",
-            loaded: received,
-            total: expectedLen ?? received,
-            speedBps: received / elapsed,
-            transport: "http",
-          });
-
-          const blob = sink.toBlob ? sink.toBlob() : undefined;
-          return {
-            retry: false,
-            value: {
-              fallbackToRange: false,
-              result: {
-                blob,
-                savedToDisk: blob === undefined,
-                size: received,
-                verified: Boolean(expectedChunkSha),
-                transport: "http",
+            const blob = sink.toBlob ? sink.toBlob() : undefined;
+            return {
+              retry: false,
+              value: {
+                fallbackToRange: false,
+                result: {
+                  blob,
+                  savedToDisk: blob === undefined,
+                  size: received,
+                  verified: Boolean(expectedChunkSha),
+                  transport: "http",
+                },
               },
-            },
-          };
-        },
-      });
+            };
+          },
+        });
 
-      if (outcome.fallbackToRange) {
-        return await this.getFileHttpRanged(url, sink, idleTimeoutMs, startTs, opts);
+        if (outcome.fallbackToRange) {
+          if (opSignal.aborted) {
+            throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
+          }
+          return await this.getFileHttpRanged(url, sink, idleTimeoutMs, startTs, opts, opSignal);
+        }
+        return outcome.result;
+      } catch (err) {
+        if (ownsSink || opts.sink) {
+          await sink.abort().catch(() => {});
+        }
+        throw err;
       }
-      return outcome.result;
-    } catch (err) {
-      if (ownsSink || opts.sink) {
-        await sink.abort().catch(() => {});
-      }
-      throw err;
+    } finally {
+      opLink.cleanup();
     }
   }
 
@@ -1272,6 +1392,7 @@ export class SignedHttpClient {
     idleTimeoutMs: number,
     startTs: number,
     opts: GetFileOptions,
+    opSignal: AbortSignal,
   ): Promise<GetFileResult> {
     const rangeChunkBytes =
       sink.maxBytes !== undefined
@@ -1283,7 +1404,7 @@ export class SignedHttpClient {
     let allChunksVerified = true;
 
     while (totalSize === undefined || offset < totalSize) {
-      if (opts.signal?.aborted) {
+      if (opSignal.aborted) {
         throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
       }
       const rangeEnd =
@@ -1297,13 +1418,26 @@ export class SignedHttpClient {
         if (retry > 0) {
           await sleepAbortable(
             Math.min(4000, 500 * (1 << (retry - 1))),
-            opts.signal,
+            opSignal,
             "download cancelled by user",
           );
         }
+        if (opSignal.aborted) {
+          throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
+        }
         try {
           if (sink.bytesWritten !== offset) {
+            if (!sink.isSeekable) {
+              throw new OpsletError(
+                ErrorCode.INTERNAL_ERROR,
+                `cannot rollback non-seekable sink to offset ${offset} (written=${sink.bytesWritten})`,
+                "file.get",
+              );
+            }
             await sink.truncateAndSeek(offset);
+            if (opSignal.aborted) {
+              throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
+            }
           }
 
           const step = await this.runFetchWithRetry<{
@@ -1316,11 +1450,11 @@ export class SignedHttpClient {
             urlStr: url,
             extraHeaders: { Range: `bytes=${offset}-${rangeEnd}` },
             timeoutMs: idleTimeoutMs,
-            parentSignal: opts.signal,
+            parentSignal: opSignal,
+            sessionSignal: opSignal,
             op: "file.get",
             timeoutMsg: "HTTP download timed out",
             cancelMsg: "download cancelled by user",
-            precheckAbort: true,
             onResponse: async ({ resp, signed, attempt, controller, isTimedOut, armTimer }) => {
               if (!resp.ok) {
                 const raw = new Uint8Array(await resp.arrayBuffer());
@@ -1483,11 +1617,13 @@ export class SignedHttpClient {
           stepDone = true;
         } catch (err) {
           lastErr = err;
-          if (sink.isSeekable && sink.bytesWritten !== offset) {
+          const sinkDirty = sink.bytesWritten !== offset;
+          if (sink.isSeekable && sinkDirty) {
             await sink.truncateAndSeek(offset).catch(() => {});
           }
           if (
-            opts.signal?.aborted ||
+            opSignal.aborted ||
+            (!sink.isSeekable && sinkDirty) ||
             retry + 1 >= HTTP_SEG_MAX_RETRIES ||
             !isRetryableHttpError(err)
           ) {
@@ -1499,6 +1635,10 @@ export class SignedHttpClient {
       if (!stepDone) {
         throw lastErr ?? new OpsletError(ErrorCode.INTERNAL_ERROR, "ranged download failed", "file.get");
       }
+    }
+
+    if (opSignal.aborted) {
+      throw new OpsletError(ErrorCode.INTERNAL_ERROR, "download cancelled by user", "file.get");
     }
 
     await sink.close();

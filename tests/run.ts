@@ -67,9 +67,11 @@ import {
   SEC_STATUS_MAX_SIZE,
   SEC_VER_ALG,
   SEC_VER_ALG_AEAD,
+  sha256BytesHex,
   signHttpReq,
   signHttpResp,
   verifyRecordMac,
+  wallMs,
   SecSession,
 } from "../src/proto/sec.ts";
 import {
