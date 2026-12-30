@@ -919,11 +919,21 @@ export class NodeConnection {
   async rpc(
     op: string,
     data: Record<string, unknown> = {},
-    opts: { timeoutMs?: number; onReply?: (data: Record<string, unknown>) => void } = {},
+    opts: {
+      timeoutMs?: number;
+      onReply?: (data: Record<string, unknown>) => void;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<Record<string, unknown>> {
-    const effTimeout = opts.timeoutMs ?? this.timeoutMs;
+    if (opts.signal?.aborted) {
+      throw new OpsletError(ErrorCode.INTERNAL_ERROR, `RPC '${op}' cancelled`, op);
+    }
+    const effTimeout =
+      opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? opts.timeoutMs
+        : this.timeoutMs;
     if (this._activeTransport === "http") {
-      return this.httpClient.httpRpc(op, data, effTimeout, opts.onReply);
+      return this.httpClient.httpRpc(op, data, effTimeout, opts.onReply, opts.signal);
     }
     if (this._activeTransport !== "ws" && this._activeTransport !== "mqtt") {
       throw new OpsletError(ErrorCode.INTERNAL_ERROR, "node is not connected");
@@ -931,29 +941,45 @@ export class NodeConnection {
 
     const env = makeReqEnvelope(op, data);
     return new Promise<Record<string, unknown>>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onAbort);
+      };
+      const finishResolve = (d: Record<string, unknown>) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(d);
+      };
+      const finishReject = (e: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(e);
+      };
+      const onAbort = () => {
+        this.mux.pendingRpcs.delete(env.id);
+        finishReject(new OpsletError(ErrorCode.INTERNAL_ERROR, `RPC '${op}' cancelled`, op));
+      };
       const timer = setTimeout(() => {
         this.mux.pendingRpcs.delete(env.id);
-        reject(new OpsletError(ErrorCode.TIMEOUT, `RPC '${op}' timed out`, op));
+        finishReject(new OpsletError(ErrorCode.TIMEOUT, `RPC '${op}' timed out`, op));
       }, effTimeout);
 
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+
       this.mux.pendingRpcs.set(env.id, {
-        resolve: (d) => {
-          clearTimeout(timer);
-          resolve(d);
-        },
-        reject: (e) => {
-          clearTimeout(timer);
-          reject(e);
-        },
+        resolve: finishResolve,
+        reject: finishReject,
         onReply: opts.onReply,
       });
 
       try {
         this.sendCtrlText(serializeEnvelope(env));
       } catch (err) {
-        clearTimeout(timer);
         this.mux.pendingRpcs.delete(env.id);
-        reject(err);
+        finishReject(err);
       }
     });
   }

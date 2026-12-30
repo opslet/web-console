@@ -418,6 +418,7 @@ export class WsFileReceiver {
   private readonly completedSegs = new Map<number, CompletedSegRecord>();
   private readonly pendingSegHashes = new Map<number, SegHashRecord>();
   private finalSegVerified = false;
+  private eofQueued = false;
   private eofReceived = false;
   private doneData?: Record<string, unknown>;
   private closing = false;
@@ -719,6 +720,11 @@ export class WsFileReceiver {
       return;
     }
 
+    if (this.eofReceived || this.eofQueued) {
+      this.fail(new OpsletError(ErrorCode.BAD_REQUEST, "unexpected chunk after EOF", "file.get"));
+      return;
+    }
+
     if (frame.seq !== this.expectedSeq) {
       try {
         this.sendAck({
@@ -739,10 +745,19 @@ export class WsFileReceiver {
       return;
     }
     this.expectedSeq += 1;
+    if ((frame.flags & FLAG_EOF) !== 0) {
+      this.eofQueued = true;
+    }
 
     this.writeChain = this.writeChain
       .then(async () => {
         if (this.finished || this.closing) return;
+        if (this.eofReceived) {
+          this.fail(
+            new OpsletError(ErrorCode.BAD_REQUEST, "unexpected chunk after EOF", "file.get"),
+          );
+          return;
+        }
         this.resetIdleTimer();
 
         if (this.completedSegs.size >= MAX_PENDING_SEG_HASHES) {

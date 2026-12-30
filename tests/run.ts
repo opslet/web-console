@@ -6813,6 +6813,475 @@ async function main(): Promise<void> {
     assert.throws(() => stream.process(new Uint8Array(4)), /wiped/);
   });
 
+  await test("NodeConnection.rpc() signal abort, listener cleanup, late reply isolation, and custom timeoutMs", async () => {
+    const conn = new NodeConnection("http://127.0.0.1:18380", "tok", "ws", {}, 15000);
+    const internal = conn as unknown as {
+      _status: string;
+      _activeTransport?: string;
+      mux: BrowserStreamMux;
+      sendCtrlText: (text: string) => void;
+    };
+    internal._status = "connected";
+    internal._activeTransport = "ws";
+
+    const sentEnvs: Array<{ id: string; op: string }> = [];
+    internal.sendCtrlText = (text: string) => {
+      const parsed = parseEnvelope(text);
+      sentEnvs.push({ id: parsed.id, op: parsed.op });
+    };
+
+    const trackAbortController = () => {
+      const ac = new AbortController();
+      let activeListeners = 0;
+      const origAdd = ac.signal.addEventListener.bind(ac.signal);
+      const origRemove = ac.signal.removeEventListener.bind(ac.signal);
+      ac.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+        if (type === "abort") activeListeners += 1;
+        return origAdd(type, listener, opts);
+      }) as typeof ac.signal.addEventListener;
+      ac.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | EventListenerOptions) => {
+        if (type === "abort") activeListeners = Math.max(0, activeListeners - 1);
+        return origRemove(type, listener, opts);
+      }) as typeof ac.signal.removeEventListener;
+      return { ac, getActiveListeners: () => activeListeners };
+    };
+
+    // 1) Pre-aborted signal rejects immediately without sending or queuing pending RPC
+    const preAc = new AbortController();
+    preAc.abort();
+    await assert.rejects(
+      () => conn.rpc("file.put.init", { path: "/tmp/a" }, { signal: preAc.signal }),
+      (err: unknown) =>
+        err instanceof OpsletError &&
+        err.code === ErrorCode.INTERNAL_ERROR &&
+        err.op === "file.put.init" &&
+        /cancelled/.test(err.msg),
+    );
+    assert.equal(sentEnvs.length, 0);
+    assert.equal(internal.mux.pendingRpcs.size, 0);
+
+    // 2) In-flight abort rejects immediately, clears pendingRpcs + listener, and ignores late reply
+    const inflight = trackAbortController();
+    let lateOnReplyCalled = false;
+    const rpcPromise = conn.rpc(
+      "file.get.init",
+      { path: "/tmp/b" },
+      {
+        signal: inflight.ac.signal,
+        onReply: () => {
+          lateOnReplyCalled = true;
+        },
+      },
+    );
+    assert.equal(sentEnvs.length, 1);
+    assert.equal(internal.mux.pendingRpcs.size, 1);
+    assert.equal(inflight.getActiveListeners(), 1);
+    const abortedReqId = sentEnvs[0]!.id;
+
+    inflight.ac.abort();
+    await assert.rejects(
+      () => rpcPromise,
+      (err: unknown) =>
+        err instanceof OpsletError &&
+        err.code === ErrorCode.INTERNAL_ERROR &&
+        err.op === "file.get.init" &&
+        /cancelled/.test(err.msg),
+    );
+    assert.equal(internal.mux.pendingRpcs.size, 0);
+    assert.equal(inflight.getActiveListeners(), 0);
+
+    // Late wire reply after abort must not invoke onReply
+    internal.mux.handleEnvelope({
+      v: 1,
+      type: "resp",
+      id: abortedReqId,
+      op: "file.get.init",
+      ts: Date.now(),
+      data: { stream_id: 77, xfer_id: "late-xfer" },
+    });
+    assert.equal(lateOnReplyCalled, false);
+
+    // 3) Normal resolution cleans up abort listener
+    const okTracked = trackAbortController();
+    const okPromise = conn.rpc("sys.ping", {}, { signal: okTracked.ac.signal });
+    const okReqId = sentEnvs[1]!.id;
+    assert.equal(okTracked.getActiveListeners(), 1);
+    internal.mux.handleEnvelope({
+      v: 1,
+      type: "resp",
+      id: okReqId,
+      op: "sys.ping",
+      ts: Date.now(),
+      data: { pong: true },
+    });
+    const okRes = await okPromise;
+    assert.deepEqual(okRes, { pong: true });
+    assert.equal(okTracked.getActiveListeners(), 0);
+
+    // 4) Custom short timeoutMs triggers TIMEOUT and cleans up abort listener
+    const toTracked = trackAbortController();
+    const t0 = Date.now();
+    await assert.rejects(
+      () => conn.rpc("file.put.init", {}, { timeoutMs: 40, signal: toTracked.ac.signal }),
+      (err: unknown) =>
+        err instanceof OpsletError &&
+        err.code === ErrorCode.TIMEOUT &&
+        err.op === "file.put.init",
+    );
+    assert.ok(Date.now() - t0 < 2000);
+    assert.equal(internal.mux.pendingRpcs.size, 0);
+    assert.equal(toTracked.getActiveListeners(), 0);
+
+    // 5) Disconnect (mux.failAll) cleans up abort listener
+    const dcTracked = trackAbortController();
+    const dcPromise = conn.rpc("file.get.init", {}, { signal: dcTracked.ac.signal });
+    assert.equal(dcTracked.getActiveListeners(), 1);
+    internal.mux.failAll("connection dropped");
+    await assert.rejects(() => dcPromise, /connection dropped/);
+    assert.equal(dcTracked.getActiveListeners(), 0);
+  });
+
+  await test("putFileStream & getFileStream forward timeoutMs and signal to init RPC", async () => {
+    const setupWsConn = () => {
+      const conn = new NodeConnection("http://127.0.0.1:18380", "tok", "ws", {}, 15000);
+      const internal = conn as unknown as {
+        _status: string;
+        _activeTransport?: string;
+        ws?: { readyState: number; close: () => void };
+        wsSec?: { isReady: boolean; reset: () => void };
+        mux: BrowserStreamMux;
+        sendCtrlText: (text: string) => void;
+      };
+      internal._status = "connected";
+      internal._activeTransport = "ws";
+      internal.ws = { readyState: WebSocket.OPEN, close: () => {} };
+      internal.wsSec = { isReady: true, reset: () => {} };
+      const sent: Array<{ id: string; op: string }> = [];
+      internal.sendCtrlText = (text: string) => {
+        const parsed = parseEnvelope(text);
+        sent.push({ id: parsed.id, op: parsed.op });
+      };
+      return { conn, internal, sent };
+    };
+
+    // 1) putFile: abort during hanging file.put.init immediately cancels and late reply does not register sender
+    {
+      const { conn, internal, sent } = setupWsConn();
+      const ac = new AbortController();
+      const t0 = Date.now();
+      const p = conn.putFile(new Blob(["hello"]), {
+        remotePath: "/tmp/upload.bin",
+        signal: ac.signal,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.op, "file.put.init");
+      ac.abort();
+      await assert.rejects(
+        () => p,
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.INTERNAL_ERROR &&
+          /cancelled/.test(err.msg),
+      );
+      assert.ok(Date.now() - t0 < 2000);
+      internal.mux.handleEnvelope({
+        v: 1,
+        type: "resp",
+        id: sent[0]!.id,
+        op: "file.put.init",
+        ts: Date.now(),
+        data: { stream_id: 101, xfer_id: "late-put", offset: 0, chunk_size: 64, segment_size: 4096, window: 4 },
+      });
+      assert.equal(internal.mux.streamSenders.size, 0);
+    }
+
+    // 2) getFile: abort during hanging file.get.init immediately cancels, aborts sink, and ignores late reply
+    {
+      const { conn, internal, sent } = setupWsConn();
+      const ac = new AbortController();
+      let sinkAborted = false;
+      const customSink: FileSink = {
+        isSeekable: false,
+        bytesWritten: 0,
+        async write() {},
+        async truncateAndSeek() {},
+        async close() {},
+        async abort() {
+          sinkAborted = true;
+        },
+      };
+      const t0 = Date.now();
+      const p = conn.getFile({
+        remotePath: "/tmp/download.bin",
+        sink: customSink,
+        signal: ac.signal,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.op, "file.get.init");
+      ac.abort();
+      await assert.rejects(
+        () => p,
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.INTERNAL_ERROR &&
+          /cancelled/.test(err.msg),
+      );
+      assert.ok(Date.now() - t0 < 2000);
+      assert.equal(sinkAborted, true);
+      internal.mux.handleEnvelope({
+        v: 1,
+        type: "resp",
+        id: sent[0]!.id,
+        op: "file.get.init",
+        ts: Date.now(),
+        data: { stream_id: 102, xfer_id: "late-get", offset: 0, size: 5, segment_size: 4096, ack_interval: 1 },
+      });
+      assert.equal(internal.mux.streamReceivers.size, 0);
+    }
+
+    // 3) Custom timeoutMs propagates to file.put.init and file.get.init
+    {
+      const { conn } = setupWsConn();
+      const t0 = Date.now();
+      await assert.rejects(
+        () =>
+          conn.putFile(new Blob(["abc"]), {
+            remotePath: "/tmp/timeout-put.bin",
+            timeoutMs: 40,
+          }),
+        (err: unknown) => err instanceof OpsletError && err.code === ErrorCode.TIMEOUT,
+      );
+      assert.ok(Date.now() - t0 < 2000);
+
+      const t1 = Date.now();
+      await assert.rejects(
+        () =>
+          conn.getFile({
+            remotePath: "/tmp/timeout-get.bin",
+            sink: {
+              isSeekable: false,
+              bytesWritten: 0,
+              async write() {},
+              async truncateAndSeek() {},
+              async close() {},
+              async abort() {},
+            },
+            timeoutMs: 40,
+          }),
+        (err: unknown) => err instanceof OpsletError && err.code === ErrorCode.TIMEOUT,
+      );
+      assert.ok(Date.now() - t1 < 2000);
+    }
+  });
+
+  await test("WsFileReceiver.onChunk() rejects post-EOF chunks (post-write, empty, and same-tick queued)", async () => {
+    const payload = utf8Encode("hello");
+    const payloadSha = sha256BytesHex(payload);
+
+    // 1) Post-write non-empty chunk after FLAG_EOF is rejected and never written to sink
+    {
+      let sinkAborted = false;
+      const baseSink = new MemoryBlobSink();
+      const wrappedSink: FileSink = {
+        isSeekable: true,
+        get bytesWritten() {
+          return baseSink.bytesWritten;
+        },
+        write: (c) => baseSink.write(c),
+        truncateAndSeek: (o) => baseSink.truncateAndSeek(o),
+        close: () => baseSink.close(),
+        abort: async () => {
+          sinkAborted = true;
+          await baseSink.abort();
+        },
+      };
+      const receiver = new WsFileReceiver({
+        streamId: 6001,
+        xferId: "x-post-eof-data",
+        sink: wrappedSink,
+        expectedSize: payload.byteLength,
+        segmentSize: 4096,
+        ackInterval: 1,
+        sendAck: () => {},
+        sendEvent: () => {},
+        idleTimeoutMs: 5000,
+      });
+
+      receiver.onChunk({
+        ver: 1,
+        kind: StreamKind.FILE_CHUNK,
+        streamId: 6001,
+        seq: 0,
+        flags: FLAG_EOF,
+        payload,
+      });
+      await receiver.drain();
+      assert.equal(wrappedSink.bytesWritten, 5);
+
+      receiver.onChunk({
+        ver: 1,
+        kind: StreamKind.FILE_CHUNK,
+        streamId: 6001,
+        seq: 1,
+        flags: 0,
+        payload: utf8Encode("extra"),
+      });
+      // Subsequent seg hash / done must not complete after rejection
+      receiver.onSegHash({
+        seg_idx: 0,
+        offset: 0,
+        len: 5,
+        sha256: payloadSha,
+        eof: true,
+      });
+      receiver.onDone({ size: 5 });
+
+      await assert.rejects(
+        () => receiver.wait(),
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.BAD_REQUEST &&
+          /unexpected chunk after EOF/.test(err.msg),
+      );
+      await receiver.drain();
+      assert.equal(sinkAborted, true);
+      assert.equal(wrappedSink.bytesWritten, 0);
+    }
+
+    // 2) Post-write empty duplicate FLAG_EOF chunk after FLAG_EOF is also rejected
+    {
+      const sink = new MemoryBlobSink();
+      const receiver = new WsFileReceiver({
+        streamId: 6002,
+        xferId: "x-post-eof-empty",
+        sink,
+        expectedSize: payload.byteLength,
+        segmentSize: 4096,
+        ackInterval: 1,
+        sendAck: () => {},
+        sendEvent: () => {},
+        idleTimeoutMs: 5000,
+      });
+
+      receiver.onChunk({
+        ver: 1,
+        kind: StreamKind.FILE_CHUNK,
+        streamId: 6002,
+        seq: 0,
+        flags: FLAG_EOF,
+        payload,
+      });
+      await receiver.drain();
+
+      receiver.onChunk({
+        ver: 1,
+        kind: StreamKind.FILE_CHUNK,
+        streamId: 6002,
+        seq: 1,
+        flags: FLAG_EOF,
+        payload: new Uint8Array(0),
+      });
+
+      await assert.rejects(
+        () => receiver.wait(),
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.BAD_REQUEST &&
+          /unexpected chunk after EOF/.test(err.msg),
+      );
+    }
+
+    // 3) Same-tick and in-flight sink.write() post-EOF chunks must both reject synchronously
+    //    and prevent tryComplete() from resolving as success
+    for (const awaitWriteStart of [false, true]) {
+      let releaseWrite!: () => void;
+      let notifyWriteStarted!: () => void;
+      const writeGate = new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+      const writeStarted = new Promise<void>((resolve) => {
+        notifyWriteStarted = resolve;
+      });
+      let writeCalls = 0;
+      let closeCalls = 0;
+      let slowWritten = 0;
+      const slowSink: FileSink = {
+        isSeekable: true,
+        get bytesWritten() {
+          return slowWritten;
+        },
+        async write(chunk: Uint8Array) {
+          writeCalls += 1;
+          notifyWriteStarted();
+          await writeGate;
+          slowWritten += chunk.byteLength;
+        },
+        async truncateAndSeek() {},
+        async close() {
+          closeCalls += 1;
+        },
+        async abort() {},
+      };
+      const receiver = new WsFileReceiver({
+        streamId: awaitWriteStart ? 6004 : 6003,
+        xferId: awaitWriteStart ? "x-post-eof-inflight" : "x-post-eof-sametick",
+        sink: slowSink,
+        expectedSize: payload.byteLength,
+        segmentSize: 4096,
+        ackInterval: 1,
+        sendAck: () => {},
+        sendEvent: () => {},
+        idleTimeoutMs: 5000,
+      });
+
+      // Pre-deliver seg.hash and file.done so EOF chunk would otherwise finish immediately
+      receiver.onSegHash({
+        seg_idx: 0,
+        offset: 0,
+        len: 5,
+        sha256: payloadSha,
+        eof: true,
+      });
+      receiver.onDone({ size: 5 });
+
+      receiver.onChunk({
+        ver: 1,
+        kind: StreamKind.FILE_CHUNK,
+        streamId: awaitWriteStart ? 6004 : 6003,
+        seq: 0,
+        flags: FLAG_EOF,
+        payload,
+      });
+      if (awaitWriteStart) {
+        await writeStarted;
+        assert.equal(writeCalls, 1);
+      }
+      // Post-EOF chunk arrives before first sink.write() settles (eofReceived is still false)
+      receiver.onChunk({
+        ver: 1,
+        kind: StreamKind.FILE_CHUNK,
+        streamId: awaitWriteStart ? 6004 : 6003,
+        seq: 1,
+        flags: 0,
+        payload: utf8Encode("tail"),
+      });
+
+      releaseWrite();
+      await assert.rejects(
+        () => receiver.wait(),
+        (err: unknown) =>
+          err instanceof OpsletError &&
+          err.code === ErrorCode.BAD_REQUEST &&
+          /unexpected chunk after EOF/.test(err.msg),
+      );
+      await receiver.drain();
+      assert.equal(writeCalls, awaitWriteStart ? 1 : 0);
+      assert.equal(closeCalls, 0);
+    }
+  });
+
   console.log(`All ${passed} unit tests passed.`);
 }
 

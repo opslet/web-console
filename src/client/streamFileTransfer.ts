@@ -38,7 +38,11 @@ export interface StreamFileTransferContext {
   rpc(
     op: string,
     data: Record<string, unknown>,
-    opts?: { timeoutMs?: number; onReply?: (data: Record<string, unknown>) => void },
+    opts?: {
+      timeoutMs?: number;
+      onReply?: (data: Record<string, unknown>) => void;
+      signal?: AbortSignal;
+    },
   ): Promise<Record<string, unknown>>;
   sendStreamFrame(frame: FrameInput): void;
   sendControlEvent(op: string, data: Record<string, unknown>): void;
@@ -117,6 +121,8 @@ export async function putFileStream(
       if (resumeId) initPayload.resume_id = resumeId;
 
       await ctx.rpc("file.put.init", initPayload, {
+        timeoutMs: opts.timeoutMs,
+        signal: opts.signal,
         onReply: (data) => {
           const sid = requirePositiveStreamId(data.stream_id, "file.put.init");
           const xferId = String(data.xfer_id ?? "");
@@ -283,6 +289,8 @@ export async function getFileStream(
         }
 
         await ctx.rpc("file.get.init", initPayload, {
+          timeoutMs: opts.timeoutMs,
+          signal: opts.signal,
           onReply: (data) => {
             const sid = requirePositiveStreamId(data.stream_id, "file.get.init");
             const xferId = String(data.xfer_id ?? "");

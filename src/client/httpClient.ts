@@ -550,6 +550,7 @@ export class SignedHttpClient {
     data: Record<string, unknown>,
     timeoutMs: number,
     onReply?: (d: Record<string, unknown>) => void,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const env = makeReqEnvelope(op, data);
     const bodyText = serializeEnvelope(env);
@@ -559,6 +560,7 @@ export class SignedHttpClient {
       extraHeaders: { "Content-Type": "application/json" },
       body: bodyText,
       timeoutMs,
+      parentSignal: signal,
       op,
       timeoutMsg: `RPC '${op}' timed out`,
       cancelMsg: `RPC '${op}' cancelled`,
