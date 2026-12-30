@@ -351,7 +351,7 @@ async function handleToggleNodeConnect(node: ManagedNode): Promise<void> {
                 getNodeRuntime(node.id)?.status === "connected"
                   ? t("common.disconnect")
                   : getNodeRuntime(node.id)?.status === "connecting"
-                    ? t("common.connecting")
+                    ? t("common.cancelConnect")
                     : t("common.connect")
               }}
             </button>

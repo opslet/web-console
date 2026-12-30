@@ -156,7 +156,11 @@ function openRestartModal(): void {
 
 async function handleRestartSubmit(): Promise<void> {
   const targetId = selectedNode.value?.id;
-  if (!targetId) return;
+  if (!targetId || busyNodeIds.value.has(targetId)) return;
+  if (selectedRuntime.value?.status !== "connected") {
+    showToast(t("overview.notConnected"), "error");
+    return;
+  }
   closeRestartModal();
   setNodeBusy(targetId, true);
   actionMsg.value = "";
@@ -182,7 +186,11 @@ async function handleRestartSubmit(): Promise<void> {
 
 async function handleReloadSubmit(): Promise<void> {
   const targetId = selectedNode.value?.id;
-  if (!targetId) return;
+  if (!targetId || busyNodeIds.value.has(targetId)) return;
+  if (selectedRuntime.value?.status !== "connected") {
+    showToast(t("overview.notConnected"), "error");
+    return;
+  }
   const raw = reloadConfirmTimeoutSec.value;
   const sec =
     typeof raw === "number" ? raw : raw.trim() === "" ? Number.NaN : Number(raw.trim());
@@ -216,7 +224,9 @@ async function handleReloadSubmit(): Promise<void> {
 
 async function handleConfirmReload(): Promise<void> {
   const targetId = selectedNode.value?.id;
-  if (!targetId) return;
+  if (!targetId || busyNodeIds.value.has(targetId) || selectedRuntime.value?.status !== "connected") {
+    return;
+  }
   setNodeBusy(targetId, true);
   actionMsg.value = "";
   try {
@@ -334,7 +344,9 @@ function rttBadgeClass(rtt?: number): string {
 
 async function handleRefresh(): Promise<void> {
   const targetId = selectedNode.value?.id;
-  if (!targetId) return;
+  if (!targetId || busyNodeIds.value.has(targetId) || selectedRuntime.value?.status !== "connected") {
+    return;
+  }
   setNodeBusy(targetId, true);
   actionMsg.value = "";
   try {
@@ -354,7 +366,9 @@ async function handleRefresh(): Promise<void> {
 
 async function handlePing(): Promise<void> {
   const targetId = selectedNode.value?.id;
-  if (!targetId) return;
+  if (!targetId || busyNodeIds.value.has(targetId) || selectedRuntime.value?.status !== "connected") {
+    return;
+  }
   setNodeBusy(targetId, true);
   actionMsg.value = "";
   try {
@@ -373,7 +387,9 @@ async function handlePing(): Promise<void> {
 
 async function handleConnect(nodeId?: string): Promise<void> {
   const targetId = nodeId ?? selectedNode.value?.id;
-  if (!targetId) return;
+  if (!targetId || busyNodeIds.value.has(targetId)) return;
+  const status = getNodeRuntime(targetId)?.status;
+  if (status === "connected" || status === "connecting") return;
   setNodeBusy(targetId, true);
   if (targetId === selectedNode.value?.id) actionMsg.value = "";
   try {
@@ -453,6 +469,14 @@ function inspectNode(nodeId: string): void {
               </button>
               <button class="btn btn-sm" :disabled="busy" @click="handleRefresh">
                 {{ t("overview.refreshInfo") }}
+              </button>
+            </template>
+            <template v-else-if="selectedRuntime.status === 'connecting'">
+              <button
+                class="btn btn-sm btn-danger-soft"
+                @click="disconnectNode(selectedNode.id)"
+              >
+                {{ t("common.cancelConnect") }}
               </button>
             </template>
             <template v-else>
@@ -648,7 +672,11 @@ function inspectNode(nodeId: string): void {
             <button class="btn" type="button" @click="closeReloadModal">
               {{ t("common.cancel") }}
             </button>
-            <button class="btn btn-primary" type="submit" :disabled="busy">
+            <button
+              class="btn btn-primary"
+              type="submit"
+              :disabled="busy || selectedRuntime.status !== 'connected'"
+            >
               {{ t("overview.reloadSubmit") }}
             </button>
           </div>
@@ -678,7 +706,11 @@ function inspectNode(nodeId: string): void {
             <button class="btn" type="button" @click="closeRestartModal">
               {{ t("common.cancel") }}
             </button>
-            <button class="btn btn-primary" type="submit" :disabled="busy">
+            <button
+              class="btn btn-primary"
+              type="submit"
+              :disabled="busy || selectedRuntime.status !== 'connected'"
+            >
               {{ t("overview.restartSubmit") }}
             </button>
           </div>
@@ -855,7 +887,7 @@ function inspectNode(nodeId: string): void {
                       class="btn btn-sm btn-danger-soft"
                       @click="disconnectNode(node.id)"
                     >
-                      {{ t("common.disconnect") }}
+                      {{ getNodeRuntime(node.id)?.status === "connecting" ? t("common.cancelConnect") : t("common.disconnect") }}
                     </button>
                     <button
                       v-else

@@ -107,14 +107,24 @@ onBeforeUnmount(detachEscape);
           <label class="field-label">
             {{ t("tokenPrompt.mqttPassLabel", { user: tokenPromptState.mqttUsername ?? "" }) }}
           </label>
-          <input
-            ref="mqttPassEl"
-            v-model="mqttPasswordInput"
-            class="input mono"
-            :type="showToken ? 'text' : 'password'"
-            :placeholder="t('tokenPrompt.mqttPassPlaceholder')"
-            autocomplete="new-password"
-          />
+          <div class="toolbar-row">
+            <input
+              ref="mqttPassEl"
+              v-model="mqttPasswordInput"
+              class="input mono"
+              :type="showToken ? 'text' : 'password'"
+              :placeholder="t('tokenPrompt.mqttPassPlaceholder')"
+              autocomplete="new-password"
+            />
+            <button
+              v-if="!tokenPromptState.needToken"
+              class="btn btn-sm"
+              type="button"
+              @click="showToken = !showToken"
+            >
+              {{ showToken ? t("common.hide") : t("common.show") }}
+            </button>
+          </div>
         </div>
 
         <div>
@@ -124,6 +134,9 @@ onBeforeUnmount(detachEscape);
             <option value="session">{{ t("nodeForm.storageSession") }}</option>
             <option value="local">{{ t("nodeForm.storageLocal") }}</option>
           </select>
+          <div v-if="storageMode === 'local'" class="warn-banner" style="margin-top: 6px">
+            {{ t("nodeForm.storageLocalWarn") }}
+          </div>
         </div>
       </div>
 
