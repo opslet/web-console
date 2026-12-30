@@ -16,6 +16,7 @@ import {
   connections,
   ensureRuntime,
   generateId,
+  getNodeRuntime,
   getOwn,
   isTransferActive,
   isValidNodeId,
@@ -29,6 +30,7 @@ import {
   type BatchTransferNodeResult,
   type BatchTransferRecord,
   type FileTransferRecord,
+  MAX_BATCH_TRANSFERS,
   MAX_RECENT_PATHS_PER_NODE,
   MAX_TRANSFERS_PER_NODE,
 } from "./nodeTypes.ts";
@@ -58,7 +60,8 @@ function trimCompletedTransfers(transfers: FileTransferRecord[]): void {
 }
 
 export function clearCompletedTransfers(nodeId: string): void {
-  const rt = ensureRuntime(nodeId);
+  const rt = getNodeRuntime(nodeId);
+  if (!rt) return;
   const kept: FileTransferRecord[] = [];
   for (const t of rt.transfers) {
     if (isTransferActive(t)) {
@@ -88,8 +91,7 @@ export async function uploadFileToNode(
     transport?: TransportPreference;
   },
 ): Promise<FileTransferRecord> {
-  const rt = ensureRuntime(nodeId);
-  recordNodeRecentPath(nodeId, opts.remotePath);
+  const now = Date.now();
   const rec: FileTransferRecord = reactive({
     id: generateId("up"),
     direction: "upload",
@@ -99,12 +101,23 @@ export async function uploadFileToNode(
     loaded: 0,
     total: file.size,
     speedBps: 0,
-    startedAt: Date.now(),
+    startedAt: now,
     mode: opts.mode,
     overwrite: opts.overwrite,
     transportPref: opts.transport,
     canRetry: true,
   });
+
+  if (!nodes.value.some((n) => n.id === nodeId)) {
+    rec.phase = "error";
+    rec.error = t("err.nodeDeleted");
+    rec.finishedAt = now;
+    rec.canRetry = false;
+    return rec;
+  }
+
+  const rt = ensureRuntime(nodeId);
+  recordNodeRecentPath(nodeId, opts.remotePath);
   uploadFileRefs.set(rec.id, { nodeId, file });
   rt.transfers.unshift(rec);
   trimCompletedTransfers(rt.transfers);
@@ -117,6 +130,14 @@ export async function uploadFileToNode(
     if (!conn || conn.status !== "connected") {
       await connectNode(nodeId);
       conn = connections.get(nodeId);
+    }
+    if (!nodes.value.some((n) => n.id === nodeId) || getNodeRuntime(nodeId) !== rt) {
+      uploadFileRefs.delete(rec.id);
+      rec.canRetry = false;
+      throw new Error(t("err.nodeDeleted"));
+    }
+    if (ac.signal.aborted) {
+      throw new Error(t("err.cancelled"));
     }
     if (!conn) throw new Error(t("err.nodeNotConnected"));
 
@@ -145,6 +166,10 @@ export async function uploadFileToNode(
     rec.canRetry = false;
     uploadFileRefs.delete(rec.id);
   } catch (err) {
+    if (!nodes.value.some((n) => n.id === nodeId) || getNodeRuntime(nodeId) !== rt) {
+      uploadFileRefs.delete(rec.id);
+      rec.canRetry = false;
+    }
     rec.phase = "error";
     rec.error = (err as Error).message;
     rec.finishedAt = Date.now();
@@ -159,7 +184,8 @@ export async function retryFailedUpload(
   transferId: string,
 ): Promise<FileTransferRecord | null> {
   if (!nodes.value.some((n) => n.id === nodeId)) return null;
-  const rt = ensureRuntime(nodeId);
+  const rt = getNodeRuntime(nodeId);
+  if (!rt) return null;
   const existing = rt.transfers.find((t) => t.id === transferId);
   const entry = uploadFileRefs.get(transferId);
   if (!existing || !existing.canRetry || !entry) return null;
@@ -182,8 +208,7 @@ export async function downloadFileFromNode(
     sink?: FileSink;
   },
 ): Promise<{ record: FileTransferRecord; blob?: Blob; savedToDisk?: boolean }> {
-  const rt = ensureRuntime(nodeId);
-  recordNodeRecentPath(nodeId, opts.remotePath);
+  const now = Date.now();
   const baseName = extractRemoteFileName(opts.remotePath);
   const rec: FileTransferRecord = reactive({
     id: generateId("dn"),
@@ -193,10 +218,24 @@ export async function downloadFileFromNode(
     phase: "transferring",
     loaded: 0,
     speedBps: 0,
-    startedAt: Date.now(),
+    startedAt: now,
     transportPref: opts.transport,
     canRetry: true,
   });
+
+  if (!nodes.value.some((n) => n.id === nodeId)) {
+    if (opts.sink) {
+      await opts.sink.abort().catch(() => {});
+    }
+    rec.phase = "error";
+    rec.error = t("err.nodeDeleted");
+    rec.finishedAt = now;
+    rec.canRetry = false;
+    return { record: rec };
+  }
+
+  const rt = ensureRuntime(nodeId);
+  recordNodeRecentPath(nodeId, opts.remotePath);
   rt.transfers.unshift(rec);
   trimCompletedTransfers(rt.transfers);
 
@@ -208,6 +247,13 @@ export async function downloadFileFromNode(
     if (!conn || conn.status !== "connected") {
       await connectNode(nodeId);
       conn = connections.get(nodeId);
+    }
+    if (!nodes.value.some((n) => n.id === nodeId) || getNodeRuntime(nodeId) !== rt) {
+      rec.canRetry = false;
+      throw new Error(t("err.nodeDeleted"));
+    }
+    if (ac.signal.aborted) {
+      throw new Error(t("err.cancelled"));
     }
     if (!conn) throw new Error(t("err.nodeNotConnected"));
 
@@ -238,6 +284,9 @@ export async function downloadFileFromNode(
   } catch (err) {
     if (opts.sink) {
       await opts.sink.abort().catch(() => {});
+    }
+    if (!nodes.value.some((n) => n.id === nodeId) || getNodeRuntime(nodeId) !== rt) {
+      rec.canRetry = false;
     }
     rec.phase = "error";
     rec.error = (err as Error).message;
@@ -338,6 +387,23 @@ async function runSingleBatchNodeUpload(
   }
 }
 
+function isBatchTransferActive(batch: BatchTransferRecord): boolean {
+  return batch.results.some(isTransferActive);
+}
+
+function trimCompletedBatchTransfers(): void {
+  const list = batchTransfers.value;
+  if (list.length <= MAX_BATCH_TRANSFERS) return;
+  // Keep index 0 (the newest batch) so a newly finished/failed batch is not immediately self-evicted
+  // when older active batches fill the cap.
+  for (let i = list.length - 1; i >= 1 && list.length > MAX_BATCH_TRANSFERS; i -= 1) {
+    if (!isBatchTransferActive(list[i])) {
+      const [removed] = list.splice(i, 1);
+      batchUploadFiles.delete(removed.id);
+    }
+  }
+}
+
 function releaseBatchFileIfComplete(batch: BatchTransferRecord): void {
   if (batch.results.every((r) => r.phase === "done")) {
     batchUploadFiles.delete(batch.id);
@@ -377,15 +443,13 @@ export async function uploadFileToMultipleNodes(
   });
   batchUploadFiles.set(batch.id, file);
   batchTransfers.value.unshift(batch);
-  if (batchTransfers.value.length > 10) {
-    const evicted = batchTransfers.value.pop();
-    if (evicted) batchUploadFiles.delete(evicted.id);
-  }
+  trimCompletedBatchTransfers();
 
   await Promise.allSettled(
     results.map((item) => runSingleBatchNodeUpload(batch.id, item, file, opts)),
   );
   releaseBatchFileIfComplete(batch);
+  trimCompletedBatchTransfers();
   return batch;
 }
 
@@ -401,6 +465,7 @@ export async function retryBatchTransferNode(batchId: string, nodeId: string): P
     overwrite: batch.overwrite,
   });
   releaseBatchFileIfComplete(batch);
+  trimCompletedBatchTransfers();
 }
 
 export function abortBatchTransfer(batchId: string): void {

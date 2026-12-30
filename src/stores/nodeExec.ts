@@ -23,8 +23,8 @@ import {
   execHandles,
   fullLogs,
   generateId,
+  getNodeRuntime,
   getOwn,
-  hasOwn,
   isValidNodeId,
   isWindowsOs,
   nodes,
@@ -36,6 +36,7 @@ import {
   type BatchNodeResult,
   type ExecHistoryRecord,
   MAX_BATCH_OUTPUT_BYTES,
+  MAX_BATCH_RECORDS,
   MAX_CMD_HISTORY_PER_NODE,
   MAX_DISPLAY_BYTES,
   MAX_EXEC_RECORDS_PER_NODE,
@@ -217,7 +218,27 @@ export async function runSessionCommand(
     stdinOpen?: boolean;
   },
 ): Promise<ExecHistoryRecord> {
+  if (!nodes.value.some((n) => n.id === nodeId)) {
+    const now = Date.now();
+    return reactive({
+      id: generateId("exec"),
+      command: input.source,
+      isScript: input.isScript,
+      cwd: "/",
+      startedAt: now,
+      finishedAt: now,
+      durationMs: 0,
+      status: "error",
+      reason: "error",
+      stdinOpen: false,
+      segments: [],
+      displayBytes: 0,
+      totalBytes: 0,
+      truncated: false,
+    });
+  }
   const rt = ensureRuntime(nodeId);
+  const isCurrentRuntime = () => getNodeRuntime(nodeId) === rt;
   const trimmed = input.source.trim();
   const record: ExecHistoryRecord = reactive({
     id: generateId("exec"),
@@ -275,12 +296,12 @@ export async function runSessionCommand(
     try {
       await connectNode(nodeId);
       conn = connections.get(nodeId);
-      if (!hasOwn(runtimes, nodeId)) {
+      if (!isCurrentRuntime()) {
         return record;
       }
       record.cwd = rt.cwd;
     } catch (err) {
-      if (!hasOwn(runtimes, nodeId)) {
+      if (!isCurrentRuntime()) {
         return record;
       }
       record.status = "error";
@@ -312,13 +333,22 @@ export async function runSessionCommand(
   const pendingChunks: Array<{ stream: "stdout" | "stderr"; text: string }> = [];
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const flushPending = () => {
+  const clearFlushTimer = () => {
     if (flushTimer !== undefined) {
       clearTimeout(flushTimer);
       flushTimer = undefined;
     }
+  };
+
+  const discardPending = () => {
+    pendingChunks.length = 0;
+    clearFlushTimer();
+  };
+
+  const flushPending = () => {
+    clearFlushTimer();
     if (pendingChunks.length === 0) return;
-    if (!hasOwn(runtimes, nodeId)) {
+    if (!isCurrentRuntime()) {
       pendingChunks.length = 0;
       return;
     }
@@ -359,7 +389,7 @@ export async function runSessionCommand(
       timeoutMs: input.timeoutMs,
       captureOutput: false,
       onStdout(text) {
-        if (!hasOwn(runtimes, nodeId)) return;
+        if (!isCurrentRuntime()) return;
         if (pwdFilter) {
           pwdFilter.feed(text);
         } else {
@@ -367,17 +397,13 @@ export async function runSessionCommand(
         }
       },
       onStderr(text) {
-        if (!hasOwn(runtimes, nodeId)) return;
+        if (!isCurrentRuntime()) return;
         enqueueStream("stderr", text);
       },
     });
 
-    if (!hasOwn(runtimes, nodeId)) {
-      pendingChunks.length = 0;
-      if (flushTimer !== undefined) {
-        clearTimeout(flushTimer);
-        flushTimer = undefined;
-      }
+    if (!isCurrentRuntime()) {
+      discardPending();
       void handle.kill().catch(() => {});
       return record;
     }
@@ -388,9 +414,8 @@ export async function runSessionCommand(
     void handle
       .wait()
       .then((res) => {
-        if (!hasOwn(runtimes, nodeId)) {
-          pendingChunks.length = 0;
-          if (flushTimer !== undefined) clearTimeout(flushTimer);
+        if (!isCurrentRuntime()) {
+          discardPending();
           return;
         }
         pwdFilter?.flush();
@@ -411,9 +436,8 @@ export async function runSessionCommand(
         rt.lastExitCode = res.exitCode & 0xff;
       })
       .catch((err: Error) => {
-        if (!hasOwn(runtimes, nodeId)) {
-          pendingChunks.length = 0;
-          if (flushTimer !== undefined) clearTimeout(flushTimer);
+        if (!isCurrentRuntime()) {
+          discardPending();
           return;
         }
         pwdFilter?.flush();
@@ -430,7 +454,7 @@ export async function runSessionCommand(
       });
   } catch (err) {
     flushPending();
-    if (!hasOwn(runtimes, nodeId)) return record;
+    if (!isCurrentRuntime()) return record;
     record.status = "error";
     record.reason = "error";
     record.finishedAt = Date.now();
@@ -598,6 +622,22 @@ export async function listRemoteDirectory(
   return { cwd: resolvedCwd, entries };
 }
 
+function isBatchExecActive(batch: BatchExecRecord): boolean {
+  return batch.results.some((r) => r.status === "running");
+}
+
+function trimCompletedBatchRecords(): void {
+  const list = batchRecords.value;
+  if (list.length <= MAX_BATCH_RECORDS) return;
+  // Keep index 0 (the newest batch) so a newly finished batch is not immediately self-evicted
+  // when older active batches fill the cap.
+  for (let i = list.length - 1; i >= 1 && list.length > MAX_BATCH_RECORDS; i -= 1) {
+    if (!isBatchExecActive(list[i])) {
+      list.splice(i, 1);
+    }
+  }
+}
+
 export async function runBatchCommand(
   targetNodeIds: string[],
   source: string,
@@ -623,9 +663,7 @@ export async function runBatchCommand(
     results,
   });
   batchRecords.value.unshift(batch);
-  if (batchRecords.value.length > 20) {
-    batchRecords.value.pop();
-  }
+  trimCompletedBatchRecords();
 
   const ctrl = { cancelled: false, handles: new Set<RemoteExecHandle>() };
   batchControls.set(batch.id, ctrl);
@@ -770,6 +808,7 @@ export async function runBatchCommand(
     );
   } finally {
     batchControls.delete(batch.id);
+    trimCompletedBatchRecords();
   }
 
   return batch;
@@ -785,8 +824,6 @@ export async function cancelBatchCommand(batchId: string): Promise<void> {
 
 export function clearBatchHistory(): number {
   const before = batchRecords.value.length;
-  batchRecords.value = batchRecords.value.filter((b) =>
-    b.results.some((r) => r.status === "running"),
-  );
+  batchRecords.value = batchRecords.value.filter(isBatchExecActive);
   return before - batchRecords.value.length;
 }

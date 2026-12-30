@@ -98,14 +98,30 @@ import {
   MqttWsClient,
   type MqttWebSocketLike,
 } from "../src/proto/mqtt.ts";
-import { computed, toRaw } from "vue";
-import { connectingPromises, connections, ensureRuntime } from "../src/stores/nodeState.ts";
+import { computed, toRaw, watch } from "vue";
 import {
+  batchRecords,
+  batchTransfers,
+  batchUploadFiles,
+  connectingPromises,
+  connections,
+  ensureRuntime,
+  fullLogs,
+  transferAborters,
+} from "../src/stores/nodeState.ts";
+import {
+  MAX_BATCH_RECORDS,
+  MAX_BATCH_TRANSFERS,
+} from "../src/stores/nodeTypes.ts";
+import {
+  abortTransfer,
   addNode,
   appendSegment,
+  clearCompletedTransfers,
   confirmNodeReload,
   connectNode,
   disconnectNode,
+  downloadFileFromNode,
   exportNodesJson,
   findDuplicateNode,
   getFullExecLog,
@@ -113,6 +129,8 @@ import {
   getNodeRecentPaths,
   getNodeRuntime,
   getNodeTargetKey,
+  hasBatchUploadFile,
+  hasUploadFileRef,
   importNodesJson,
   isValidNodeId,
   MAX_DISPLAY_BYTES,
@@ -122,8 +140,14 @@ import {
   refreshNodeInfo,
   reloadNode,
   removeNode,
+  retryBatchTransferNode,
+  runBatchCommand,
+  runSessionCommand,
+  selectNode,
   setNodeEnv,
   updateNode,
+  uploadFileToMultipleNodes,
+  uploadFileToNode,
   useNodeStore,
   type ExecHistoryRecord,
 } from "../src/stores/nodeStore.ts";

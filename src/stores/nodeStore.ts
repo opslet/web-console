@@ -7,9 +7,7 @@ import {
   batchTransfers,
   checkedNodeIds,
   commandHistoryMap,
-  ensureRuntime,
   getNodeRuntime,
-  isValidNodeId,
   nodes,
   recentPathsMap,
   runtimes,
@@ -110,9 +108,7 @@ export function useNodeStore() {
     () => nodes.value.find((n) => n.id === selectedNodeId.value) ?? null,
   );
   const selectedRuntime = computed(() =>
-    selectedNodeId.value && isValidNodeId(selectedNodeId.value)
-      ? ensureRuntime(selectedNodeId.value)
-      : null,
+    selectedNodeId.value ? (getNodeRuntime(selectedNodeId.value) ?? null) : null,
   );
   const groups = computed(() => {
     const set = new Set<string>();
