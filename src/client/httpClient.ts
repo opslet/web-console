@@ -678,6 +678,7 @@ export class SignedHttpClient {
         transport: "http",
       });
 
+      let transientSeg409 = false;
       try {
         checkAborted();
         while (offset < total) {
@@ -787,7 +788,7 @@ export class SignedHttpClient {
               }
 
               if (status === 409) {
-                // Forward-only offset resync from server's confirmed offset
+                // Forward-only offset resync or transient busy-segment retry
                 let parsed409: Record<string, unknown> = {};
                 try {
                   parsed409 = JSON.parse(bodyText) as Record<string, unknown>;
@@ -796,13 +797,22 @@ export class SignedHttpClient {
                 }
                 if (
                   typeof parsed409.offset === "number" &&
-                  Number.isSafeInteger(parsed409.offset) &&
-                  parsed409.offset > offset &&
-                  parsed409.offset <= total
+                  Number.isSafeInteger(parsed409.offset)
                 ) {
-                  offset = parsed409.offset;
-                  segDone = true;
-                  break;
+                  if (parsed409.offset > offset && parsed409.offset <= total) {
+                    offset = parsed409.offset;
+                    segDone = true;
+                    break;
+                  }
+                  if (parsed409.offset === offset) {
+                    const oerr409 = parseHttpFileError(status, bodyText, "file.put");
+                    if (!opSignal.aborted && segAttempt + 1 < HTTP_SEG_MAX_RETRIES) {
+                      lastErr = oerr409;
+                      continue;
+                    }
+                    transientSeg409 = true;
+                    throw oerr409;
+                  }
                 }
                 throw parseHttpFileError(status, bodyText, "file.put");
               }
@@ -920,8 +930,10 @@ export class SignedHttpClient {
         };
       } catch (err) {
         // Abort session cleanly on user cancel or non-resumable conflict,
-        // but skip cleanup RPC if the client session itself was aborted/disconnected.
-        const isCancelled = Boolean(opts.signal?.aborted) || (err instanceof OpsletError && err.code === ErrorCode.CONFLICT);
+        // but preserve server checkpoint on transient segment-busy 409 or session disconnect.
+        const isCancelled =
+          Boolean(opts.signal?.aborted) ||
+          (!transientSeg409 && err instanceof OpsletError && err.code === ErrorCode.CONFLICT);
         if (isCancelled && !sessionSignal.aborted) {
           void this.abortHttpUploadBestEffort(uploadId, sessionSignal);
         }

@@ -41,81 +41,85 @@ export async function connectNode(id: string): Promise<NodeInfo> {
   if (inflight) {
     return inflight;
   }
-  if (conn) {
+  const reuseConnecting = Boolean(conn && conn.status === "connecting");
+  if (conn && !reuseConnecting) {
     conn.disconnect();
     connections.delete(id);
+    conn = undefined;
   }
-  if (!node.token) {
-    rt.status = "error";
-    rt.error = t("err.tokenMissing");
-    throw new Error(rt.error);
-  }
+  if (!reuseConnecting) {
+    if (!node.token) {
+      rt.status = "error";
+      rt.error = t("err.tokenMissing");
+      throw new Error(rt.error);
+    }
 
-  rt.error = undefined;
-  conn = markRaw(
-    new NodeConnection(
-      node.endpoint,
-      node.token,
-      node.preferTransport,
-      {
-        onStatusChange(status, detail) {
-          if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
-          rt.status = status;
-          rt.activeTransport = conn?.activeTransport;
-          if (status === "error") {
-            rt.error = detail;
-          } else if (status === "connected") {
-            rt.error = undefined;
+    rt.error = undefined;
+    conn = markRaw(
+      new NodeConnection(
+        node.endpoint,
+        node.token,
+        node.preferTransport,
+        {
+          onStatusChange(status, detail) {
+            if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
+            rt.status = status;
+            rt.activeTransport = conn?.activeTransport;
+            if (status === "error") {
+              rt.error = detail;
+            } else if (status === "connected") {
+              rt.error = undefined;
+              rt.lastSeenAt = Date.now();
+            } else if (status === "connecting") {
+              rt.error = detail;
+            } else if (status === "disconnected" && detail) {
+              rt.error = detail;
+            }
+          },
+          onInfoUpdate(info) {
+            if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
+            const prevOs = rt.info?.os;
+            rt.info = info;
             rt.lastSeenAt = Date.now();
-          } else if (status === "connecting") {
-            rt.error = detail;
-          } else if (status === "disconnected" && detail) {
-            rt.error = detail;
-          }
+            if (info.reload_pending_confirm && (info.reload_rollback_in_sec ?? 0) > 0) {
+              rt.reloadConfirmDeadlineMs = Date.now() + (info.reload_rollback_in_sec ?? 0) * 1000;
+            } else if (info.reload_pending_confirm === false) {
+              rt.reloadConfirmDeadlineMs = undefined;
+            }
+            if (!isWindowsOs(prevOs) && isWindowsOs(info.os)) {
+              rt.autoTrackPwd = false;
+            }
+          },
+          onRttUpdate(rttMs, activeTasks, activeXfers, uptimeSec) {
+            if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
+            rt.rttMs = rttMs;
+            rt.lastSeenAt = Date.now();
+            if (rt.info) {
+              rt.info = {
+                ...rt.info,
+                active_tasks: activeTasks ?? rt.info.active_tasks,
+                active_xfers: activeXfers ?? rt.info.active_xfers,
+                uptime_sec: uptimeSec ?? rt.info.uptime_sec,
+              };
+            }
+          },
         },
-        onInfoUpdate(info) {
-          if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
-          const prevOs = rt.info?.os;
-          rt.info = info;
-          rt.lastSeenAt = Date.now();
-          if (info.reload_pending_confirm && (info.reload_rollback_in_sec ?? 0) > 0) {
-            rt.reloadConfirmDeadlineMs = Date.now() + (info.reload_rollback_in_sec ?? 0) * 1000;
-          } else if (info.reload_pending_confirm === false) {
-            rt.reloadConfirmDeadlineMs = undefined;
-          }
-          if (!isWindowsOs(prevOs) && isWindowsOs(info.os)) {
-            rt.autoTrackPwd = false;
-          }
-        },
-        onRttUpdate(rttMs, activeTasks, activeXfers, uptimeSec) {
-          if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
-          rt.rttMs = rttMs;
-          rt.lastSeenAt = Date.now();
-          if (rt.info) {
-            rt.info = {
-              ...rt.info,
-              active_tasks: activeTasks ?? rt.info.active_tasks,
-              active_xfers: activeXfers ?? rt.info.active_xfers,
-              uptime_sec: uptimeSec ?? rt.info.uptime_sec,
-            };
-          }
-        },
-      },
-      15000,
-      node.preferTransport === "mqtt"
-        ? {
-            nodeId: node.mqttNodeId ?? "",
-            prefix: node.mqttPrefix || "opslet",
-            username: node.mqttUsername || undefined,
-            password: node.mqttPassword || undefined,
-          }
-        : undefined,
-      Boolean(node.encrypt),
-    ),
-  );
-  connections.set(id, conn);
+        15000,
+        node.preferTransport === "mqtt"
+          ? {
+              nodeId: node.mqttNodeId ?? "",
+              prefix: node.mqttPrefix || "opslet",
+              username: node.mqttUsername || undefined,
+              password: node.mqttPassword || undefined,
+            }
+          : undefined,
+        Boolean(node.encrypt),
+      ),
+    );
+    connections.set(id, conn);
+  }
 
-  const activeConn = conn;
+  const activeConn = conn!;
   const t0 = Date.now();
   let promise!: Promise<NodeInfo>;
   promise = (async (): Promise<NodeInfo> => {
@@ -139,8 +143,10 @@ export async function connectNode(id: string): Promise<NodeInfo> {
       return info;
     } catch (err) {
       if (connections.get(id) === activeConn && getNodeRuntime(id) === rt) {
-        rt.error = (err as Error).message;
-        rt.status = "error";
+        if (activeConn.status !== "connecting") {
+          rt.error = (err as Error).message;
+          rt.status = "error";
+        }
       }
       throw err;
     } finally {
