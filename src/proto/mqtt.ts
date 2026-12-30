@@ -128,6 +128,9 @@ export function isValidMqttEndpoint(endpoint: string): boolean {
  * ========================================================================= */
 
 function encodeUtf8(str: string): Uint8Array {
+  if (str.includes("\u0000")) {
+    throw new Error("MQTT UTF-8 string must not contain NUL character");
+  }
   const bytes = utf8Encoder.encode(str);
   if (bytes.byteLength > 0xffff) {
     throw new Error("MQTT UTF-8 string exceeds 65535 bytes");
@@ -241,6 +244,9 @@ export function encodePublish(opts: MqttPublishOptions): Uint8Array {
   if (!opts || typeof opts.topic !== "string" || opts.topic.length === 0) {
     throw new Error("invalid MQTT publish topic");
   }
+  if (opts.topic.includes("+") || opts.topic.includes("#")) {
+    throw new Error("MQTT publish topic must not contain wildcards");
+  }
   if (opts.qos !== 0 && opts.qos !== 1) {
     throw new Error("unsupported MQTT publish QoS");
   }
@@ -296,8 +302,7 @@ export type MqttDecodedPacket =
       dup: boolean;
     }
   | { type: "puback"; packetId: number }
-  | { type: "pingresp" }
-  | { type: "unknown"; header: number; body: Uint8Array };
+  | { type: "pingresp" };
 
 export class MqttPacketDecoder {
   private buffer: Uint8Array = new Uint8Array(0);
@@ -310,47 +315,67 @@ export class MqttPacketDecoder {
     if (this.buffer.byteLength + chunk.byteLength > MQTT_MAX_RX_BUFFER_BYTES) {
       throw new Error("MQTT receive buffer limit exceeded");
     }
-    const merged = new Uint8Array(this.buffer.byteLength + chunk.byteLength);
-    merged.set(this.buffer, 0);
-    merged.set(chunk, this.buffer.byteLength);
-    this.buffer = merged;
+    let buf: Uint8Array;
+    if (this.buffer.byteLength === 0) {
+      buf = chunk;
+    } else {
+      buf = new Uint8Array(this.buffer.byteLength + chunk.byteLength);
+      buf.set(this.buffer, 0);
+      buf.set(chunk, this.buffer.byteLength);
+    }
 
+    const totalLen = buf.byteLength;
     const packets: MqttDecodedPacket[] = [];
+    let cursor = 0;
 
-    for (;;) {
-      if (this.buffer.byteLength < 2) break;
-      const header = this.buffer[0];
-      let offset = 1;
-      let remaining = 0;
-      let multiplier = 1;
-      let completeLen = false;
-      for (let i = 0; i < 4; i += 1) {
-        if (offset >= this.buffer.byteLength) {
-          break;
+    try {
+      for (;;) {
+        if (totalLen - cursor < 2) break;
+        const header = buf[cursor];
+        let offset = cursor + 1;
+        let remaining = 0;
+        let multiplier = 1;
+        let completeLen = false;
+        for (let i = 0; i < 4; i += 1) {
+          if (offset >= totalLen) {
+            break;
+          }
+          const b = buf[offset];
+          offset += 1;
+          remaining += (b & 0x7f) * multiplier;
+          multiplier *= 128;
+          if ((b & 0x80) === 0) {
+            completeLen = true;
+            break;
+          }
+          if (i === 3) {
+            throw new Error("malformed MQTT remaining length");
+          }
         }
-        const b = this.buffer[offset];
-        offset += 1;
-        remaining += (b & 0x7f) * multiplier;
-        multiplier *= 128;
-        if ((b & 0x80) === 0) {
-          completeLen = true;
-          break;
+        if (!completeLen) break;
+        const headerLen = offset - cursor;
+        if (remaining > MQTT_MAX_RX_BUFFER_BYTES ||
+            headerLen + remaining > MQTT_MAX_RX_BUFFER_BYTES) {
+          throw new Error("MQTT packet exceeds receive buffer limit");
         }
-        if (i === 3) {
-          throw new Error("malformed MQTT remaining length");
-        }
+        const packetEnd = offset + remaining;
+        if (packetEnd > totalLen) break;
+        const body = buf.subarray(offset, packetEnd);
+        const parsed = this.parsePacket(header, body, remaining);
+        packets.push(parsed);
+        cursor = packetEnd;
       }
-      if (!completeLen) break;
-      if (remaining > MQTT_MAX_RX_BUFFER_BYTES ||
-          offset + remaining > MQTT_MAX_RX_BUFFER_BYTES) {
-        throw new Error("MQTT packet exceeds receive buffer limit");
-      }
-      const total = offset + remaining;
-      if (this.buffer.byteLength < total) break;
-      const body = this.buffer.subarray(offset, total);
-      const parsed = this.parsePacket(header, body, remaining);
-      packets.push(parsed);
-      this.buffer = this.buffer.slice(total);
+    } catch (err) {
+      this.buffer = new Uint8Array(0);
+      throw err;
+    }
+
+    if (cursor === totalLen) {
+      this.buffer = new Uint8Array(0);
+    } else if (cursor > 0 || buf === chunk) {
+      this.buffer = buf.slice(cursor);
+    } else {
+      this.buffer = buf;
     }
 
     return packets;
@@ -362,6 +387,9 @@ export class MqttPacketDecoder {
       case 2: {
         if (header !== 0x20 || remaining !== 2) {
           throw new Error("invalid CONNACK packet length");
+        }
+        if ((body[0] & 0xfe) !== 0) {
+          throw new Error("invalid CONNACK acknowledge flags");
         }
         return {
           type: "connack",
@@ -395,6 +423,9 @@ export class MqttPacketDecoder {
         const qos = (header >> 1) & 3;
         if (qos >= 2) throw new Error(`unsupported PUBLISH QoS ${qos}`);
         const dup = (header & 0x08) !== 0;
+        if (dup && qos === 0) {
+          throw new Error("invalid PUBLISH flags: DUP must be 0 for QoS 0");
+        }
         const retain = (header & 0x01) !== 0;
         if (body.byteLength < 2) throw new Error("truncated PUBLISH topic length");
         const topicLen = (body[0] << 8) | body[1];
@@ -412,7 +443,7 @@ export class MqttPacketDecoder {
         return {
           type: "publish",
           topic,
-          payload: body.subarray(pos),
+          payload: body.slice(pos),
           qos,
           packetId,
           retain,
@@ -426,7 +457,10 @@ export class MqttPacketDecoder {
         return { type: "pingresp" };
       }
       default:
-        return { type: "unknown", header, body };
+        if (type === 0 || type === 15) {
+          throw new Error(`reserved MQTT packet type ${type}`);
+        }
+        throw new Error(`unsupported or invalid server MQTT packet type ${type}`);
     }
   }
 }
@@ -500,6 +534,7 @@ export class MqttWsClient {
   private ws?: MqttWebSocketLike;
   private decoder = new MqttPacketDecoder();
   private closed = true;
+  private connacked = false;
   private closingByUser = false;
   private nextPacketId = 1;
   private readonly pendingSubacks = new Map<number, PendingSuback>();
@@ -514,13 +549,47 @@ export class MqttWsClient {
 
   constructor(options: MqttWsClientOptions) {
     this.options = options;
-    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
-    this.pingTimeoutMs = options.pingTimeoutMs ?? 10_000;
+    const keepaliveSec = options.keepaliveSec ?? 30;
+    const defaultPingTimeoutMs = 10_000;
+    if (options.heartbeatIntervalMs !== undefined) {
+      this.heartbeatIntervalMs = options.heartbeatIntervalMs;
+      this.pingTimeoutMs = options.pingTimeoutMs ?? defaultPingTimeoutMs;
+    } else if (keepaliveSec === 0) {
+      this.heartbeatIntervalMs = 0;
+      this.pingTimeoutMs = options.pingTimeoutMs ?? defaultPingTimeoutMs;
+    } else if (keepaliveSec > 0) {
+      const maxWindowMs = Math.floor(keepaliveSec * 1500);
+      const derivedHeartbeatMs = Math.max(
+        1000,
+        Math.floor((keepaliveSec * 1000 * 2) / 3),
+      );
+      if (options.pingTimeoutMs === undefined) {
+        this.heartbeatIntervalMs = derivedHeartbeatMs;
+        this.pingTimeoutMs = Math.min(
+          defaultPingTimeoutMs,
+          Math.max(1, maxWindowMs - derivedHeartbeatMs),
+        );
+      } else {
+        this.pingTimeoutMs = options.pingTimeoutMs;
+        this.heartbeatIntervalMs = Math.max(
+          1000,
+          Math.min(derivedHeartbeatMs, maxWindowMs - this.pingTimeoutMs),
+        );
+      }
+    } else {
+      this.heartbeatIntervalMs = 0;
+      this.pingTimeoutMs = options.pingTimeoutMs ?? defaultPingTimeoutMs;
+    }
     this.publishHighWaterBytes = options.publishHighWaterBytes ?? 256 * 1024;
   }
 
   get isConnected(): boolean {
-    return Boolean(this.ws && this.ws.readyState === MQTT_WS_OPEN && !this.closed);
+    return Boolean(
+      this.ws &&
+        this.ws.readyState === MQTT_WS_OPEN &&
+        !this.closed &&
+        this.connacked,
+    );
   }
 
   connect(timeoutMs = 10000): Promise<void> {
@@ -540,6 +609,7 @@ export class MqttWsClient {
       this.ws = sock;
       this.decoder = new MqttPacketDecoder();
       this.closed = false;
+      this.connacked = false;
       this.closingByUser = false;
       this.pingPending = false;
       try {
@@ -573,6 +643,7 @@ export class MqttWsClient {
         this.onConnectEvent = undefined;
         if (err) {
           this.closed = true;
+          this.connacked = false;
           this.stopHeartbeat();
           if (this.ws === sock) this.ws = undefined;
           detach();
@@ -580,6 +651,7 @@ export class MqttWsClient {
           reject(err);
           return;
         }
+        this.connacked = true;
         resolve();
         this.startHeartbeat();
       };
@@ -607,13 +679,13 @@ export class MqttWsClient {
       };
 
       let rxChain: Promise<void> = Promise.resolve();
-      let pendingBlobs = 0;
+      let pendingAsync = 0;
 
       const handleSocketData = (data: unknown): void => {
         if (this.ws !== sock || this.closed) return;
         if (typeof Blob !== "undefined" && data instanceof Blob) {
           const blob = data;
-          pendingBlobs += 1;
+          pendingAsync += 1;
           rxChain = rxChain
             .then(() => {
               if (this.ws !== sock || this.closed) return;
@@ -627,13 +699,14 @@ export class MqttWsClient {
               this.handleProtocolFailure(err);
             })
             .finally(() => {
-              pendingBlobs -= 1;
+              pendingAsync -= 1;
             });
           return;
         }
         const bytes = bytesFromSocketData(data);
         if (!bytes) return;
-        if (pendingBlobs > 0) {
+        if (pendingAsync > 0) {
+          pendingAsync += 1;
           rxChain = rxChain
             .then(() => {
               if (this.ws !== sock || this.closed) return;
@@ -642,6 +715,9 @@ export class MqttWsClient {
             .catch((err) => {
               if (this.ws !== sock || this.closed) return;
               this.handleProtocolFailure(err);
+            })
+            .finally(() => {
+              pendingAsync -= 1;
             });
           return;
         }
@@ -746,15 +822,16 @@ export class MqttWsClient {
       throw new Error("unsupported MQTT publish QoS");
     }
     const deadline = Date.now() + timeoutMs;
-    if (!this.isConnected) {
+    const sock = this.ws;
+    if (!sock || !this.isConnected) {
       throw new Error("MQTT is not connected");
     }
-    await this.waitForBackpressure(deadline);
-    if (!this.isConnected) {
+    await this.waitForBackpressure(sock, deadline);
+    if (this.ws !== sock || !this.isConnected) {
       throw new Error("MQTT is not connected");
     }
     if (qos === 0) {
-      this.sendRaw(encodePublish({ topic, payload, qos: 0, retain: false }));
+      this.sendRaw(encodePublish({ topic, payload, qos: 0, retain: false }), sock);
       return;
     }
     const packetId = this.allocPacketId();
@@ -777,7 +854,7 @@ export class MqttWsClient {
         },
       });
       try {
-        this.sendRaw(pkt);
+        this.sendRaw(pkt, sock);
       } catch (err) {
         clearTimeout(timer);
         this.pendingPubacks.delete(packetId);
@@ -787,18 +864,20 @@ export class MqttWsClient {
   }
 
   disconnect(): void {
+    const wasConnacked = this.connacked;
     this.closingByUser = true;
     this.stopHeartbeat();
     const sock = this.ws;
     this.ws = undefined;
     this.closed = true;
+    this.connacked = false;
     const err = new Error("MQTT client disconnected");
     const connectCb = this.onConnectEvent;
     this.onConnectEvent = undefined;
     this.failAllPending(err);
     if (connectCb) connectCb(err);
     if (sock) {
-      if (sock.readyState === MQTT_WS_OPEN) {
+      if (wasConnacked && sock.readyState === MQTT_WS_OPEN) {
         try {
           sock.send(encodeDisconnect());
         } catch {
@@ -828,16 +907,30 @@ export class MqttWsClient {
     throw new Error("no available MQTT packet id");
   }
 
-  private sendRaw(bytes: Uint8Array): void {
-    if (!this.ws || this.ws.readyState !== MQTT_WS_OPEN || this.closed) {
+  private sendRaw(bytes: Uint8Array, expectedSock?: MqttWebSocketLike): void {
+    if (
+      !this.ws ||
+      (expectedSock !== undefined && this.ws !== expectedSock) ||
+      this.ws.readyState !== MQTT_WS_OPEN ||
+      this.closed ||
+      !this.connacked
+    ) {
       throw new Error("MQTT is not connected");
     }
     this.ws.send(bytes);
   }
 
-  private async waitForBackpressure(deadline: number): Promise<void> {
-    while (this.ws && this.ws.readyState === MQTT_WS_OPEN && !this.closed) {
-      const buffered = this.ws.bufferedAmount ?? 0;
+  private async waitForBackpressure(
+    sock: MqttWebSocketLike,
+    deadline: number,
+  ): Promise<void> {
+    while (
+      this.ws === sock &&
+      sock.readyState === MQTT_WS_OPEN &&
+      !this.closed &&
+      this.connacked
+    ) {
+      const buffered = sock.bufferedAmount ?? 0;
       if (buffered <= this.publishHighWaterBytes) return;
       if (Date.now() >= deadline) {
         throw new Error("MQTT send buffer backpressure timeout");
@@ -881,6 +974,7 @@ export class MqttWsClient {
     const sock = this.ws;
     this.ws = undefined;
     this.closed = true;
+    this.connacked = false;
     const err = new Error(reason);
     this.failAllPending(err);
     if (sock) {
@@ -903,6 +997,7 @@ export class MqttWsClient {
     const sock = this.ws;
     this.ws = undefined;
     this.closed = true;
+    this.connacked = false;
     this.stopHeartbeat();
     if (sock) {
       sock.onopen = null;
@@ -923,12 +1018,24 @@ export class MqttWsClient {
   }
 
   private handlePacket(pkt: MqttDecodedPacket): void {
-    if (pkt.type === "connack") {
-      const cb = this.onConnectEvent;
-      if (cb) {
-        this.onConnectEvent = undefined;
-        cb(pkt);
+    if (!this.connacked) {
+      if (pkt.type !== "connack") {
+        this.handleProtocolFailure(
+          new Error(`unexpected MQTT ${pkt.type.toUpperCase()} before CONNACK`),
+        );
+        return;
       }
+      const cb = this.onConnectEvent;
+      if (!cb) {
+        this.handleProtocolFailure(new Error("unexpected CONNACK packet"));
+        return;
+      }
+      this.onConnectEvent = undefined;
+      cb(pkt);
+      return;
+    }
+    if (pkt.type === "connack") {
+      this.handleProtocolFailure(new Error("duplicate CONNACK packet"));
       return;
     }
     if (pkt.type === "pingresp") {
@@ -981,6 +1088,7 @@ export class MqttWsClient {
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
+    if (this.heartbeatIntervalMs <= 0) return;
     this.heartbeatTimer = setInterval(() => {
       this.sendHeartbeatPing();
     }, this.heartbeatIntervalMs);

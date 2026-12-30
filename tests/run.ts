@@ -79,6 +79,7 @@ import {
   encodePingreq,
   encodePuback,
   encodePublish,
+  encodeSubscribe,
   generateCtrlId,
   isValidCtrlId,
   isValidMqttEndpoint,
@@ -950,6 +951,95 @@ async function main(): Promise<void> {
       () => new MqttPacketDecoder().feed(new Uint8Array([0x30, 0x05, 0, 3, 0x61, 0x00, 0x62])),
       /NUL/,
     );
+  });
+
+  await test("mqtt packet decoder linear-time batch decode, payload detachment and trailing partial reassembly", () => {
+    const decoder = new MqttPacketDecoder();
+    const pingCount = 40_000;
+    const pub1 = encodePublish({
+      topic: "t/one",
+      payload: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+      qos: 0,
+    });
+    const pubEmpty = encodePublish({
+      topic: "t/empty",
+      payload: new Uint8Array(0),
+      qos: 1,
+      packetId: 42,
+    });
+    const trailingPub = encodePublish({
+      topic: "t/tail",
+      payload: new Uint8Array([10, 20, 30, 40, 50, 60]),
+      qos: 1,
+      packetId: 99,
+    });
+    const splitAt = trailingPub.byteLength - 4;
+
+    const batch = new Uint8Array(
+      pingCount * 2 + pub1.byteLength + pubEmpty.byteLength + splitAt,
+    );
+    let pos = 0;
+    for (let i = 0; i < pingCount; i += 1) {
+      batch[pos] = 0xd0;
+      batch[pos + 1] = 0x00;
+      pos += 2;
+    }
+    batch.set(pub1, pos);
+    pos += pub1.byteLength;
+    batch.set(pubEmpty, pos);
+    pos += pubEmpty.byteLength;
+    batch.set(trailingPub.subarray(0, splitAt), pos);
+
+    const t0 = performance.now();
+    const packets = decoder.feed(batch);
+    const elapsedMs = performance.now() - t0;
+
+    // O(N) cursor scan finishes in milliseconds; O(N^2) slicing copies >1.6 GiB.
+    assert.ok(elapsedMs < 1000, `expected linear-time decode (<1000ms), got ${elapsedMs.toFixed(1)}ms`);
+    assert.equal(packets.length, pingCount + 2);
+    assert.equal(packets[0].type, "pingresp");
+    assert.equal(packets[pingCount - 1].type, "pingresp");
+
+    const decodedPub1 = packets[pingCount];
+    assert.equal(decodedPub1.type, "publish");
+    if (decodedPub1.type === "publish") {
+      assert.equal(decodedPub1.topic, "t/one");
+      assert.ok(decodedPub1.payload.buffer !== batch.buffer);
+      assert.equal(decodedPub1.payload.buffer.byteLength, 4);
+    }
+
+    const decodedEmpty = packets[pingCount + 1];
+    assert.equal(decodedEmpty.type, "publish");
+    if (decodedEmpty.type === "publish") {
+      assert.equal(decodedEmpty.topic, "t/empty");
+      assert.equal(decodedEmpty.packetId, 42);
+      assert.ok(decodedEmpty.payload.buffer !== batch.buffer);
+      assert.equal(decodedEmpty.payload.buffer.byteLength, 0);
+    }
+
+    // Mutate original batch buffer to confirm decoded payloads and pending partial bytes are detached.
+    batch.fill(0xff);
+    if (decodedPub1.type === "publish") {
+      assert.deepEqual(Array.from(decodedPub1.payload), [0xde, 0xad, 0xbe, 0xef]);
+    }
+
+    const tailPackets = decoder.feed(trailingPub.subarray(splitAt));
+    assert.equal(tailPackets.length, 1);
+    assert.equal(tailPackets[0].type, "publish");
+    if (tailPackets[0].type === "publish") {
+      assert.equal(tailPackets[0].topic, "t/tail");
+      assert.equal(tailPackets[0].packetId, 99);
+      assert.deepEqual(Array.from(tailPackets[0].payload), [10, 20, 30, 40, 50, 60]);
+      assert.equal(tailPackets[0].payload.buffer.byteLength, 6);
+    }
+
+    // Error path clears buffered bytes so stale malformed data is not retained.
+    assert.throws(
+      () => decoder.feed(new Uint8Array([0xd0, 0x00, 0x20, 0x03, 0, 0, 0])),
+      /CONNACK/,
+    );
+    const afterErr = decoder.feed(new Uint8Array([0xd0, 0x00]));
+    assert.deepEqual(afterErr, [{ type: "pingresp" }]);
   });
 
   await test("MqttWsClient CONNACK/SUBACK/PUBACK/PUBLISH flows with injected fake socket", async () => {
