@@ -17,6 +17,7 @@ import {
   connectingPromises,
   connections,
   ensureRuntime,
+  getNodeRuntime,
   getOwn,
   isWindowsOs,
   nodes,
@@ -58,7 +59,7 @@ export async function connectNode(id: string): Promise<NodeInfo> {
       node.preferTransport,
       {
         onStatusChange(status, detail) {
-          if (connections.get(id) !== conn) return;
+          if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
           rt.status = status;
           rt.activeTransport = conn?.activeTransport;
           if (status === "error") {
@@ -73,7 +74,7 @@ export async function connectNode(id: string): Promise<NodeInfo> {
           }
         },
         onInfoUpdate(info) {
-          if (connections.get(id) !== conn) return;
+          if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
           const prevOs = rt.info?.os;
           rt.info = info;
           rt.lastSeenAt = Date.now();
@@ -87,7 +88,7 @@ export async function connectNode(id: string): Promise<NodeInfo> {
           }
         },
         onRttUpdate(rttMs, activeTasks, activeXfers, uptimeSec) {
-          if (connections.get(id) !== conn) return;
+          if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) return;
           rt.rttMs = rttMs;
           rt.lastSeenAt = Date.now();
           if (rt.info) {
@@ -120,9 +121,12 @@ export async function connectNode(id: string): Promise<NodeInfo> {
   promise = (async (): Promise<NodeInfo> => {
     try {
       const info = await activeConn.connect();
-      if (connections.get(id) !== activeConn) {
+      if (connections.get(id) !== activeConn || getNodeRuntime(id) !== rt) {
+        if (connections.get(id) === activeConn) {
+          connections.delete(id);
+        }
         activeConn.disconnect();
-        return info;
+        throw new Error(t("err.cancelled"));
       }
       rt.activeTransport = activeConn.activeTransport;
       rt.rttMs = Math.max(0, Date.now() - t0);
@@ -134,7 +138,7 @@ export async function connectNode(id: string): Promise<NodeInfo> {
       }
       return info;
     } catch (err) {
-      if (connections.get(id) === activeConn) {
+      if (connections.get(id) === activeConn && getNodeRuntime(id) === rt) {
         rt.error = (err as Error).message;
         rt.status = "error";
       }
@@ -226,15 +230,21 @@ export function disconnectAllNodes(): void {
 }
 
 export async function refreshNodeInfo(id: string): Promise<void> {
+  if (!nodes.value.some((n) => n.id === id)) {
+    throw new Error("node not found");
+  }
   const conn = connections.get(id);
-  if (!conn || conn.status !== "connected") {
+  const rt = getNodeRuntime(id);
+  if (!conn || conn.status !== "connected" || !rt) {
     await connectNode(id);
     return;
   }
-  const rt = ensureRuntime(id);
   const t0 = Date.now();
   try {
     const info = await conn.fetchInfo();
+    if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) {
+      return;
+    }
     const prevOs = rt.info?.os;
     rt.rttMs = Math.max(0, Date.now() - t0);
     rt.info = info;
@@ -243,7 +253,9 @@ export async function refreshNodeInfo(id: string): Promise<void> {
     }
     rt.error = undefined;
   } catch (err) {
-    rt.error = (err as Error).message;
+    if (connections.get(id) === conn && getNodeRuntime(id) === rt) {
+      rt.error = (err as Error).message;
+    }
     throw err;
   }
 }
@@ -262,12 +274,18 @@ export async function pingNode(id: string): Promise<void> {
 }
 
 export async function reloadNode(id: string, opts: ReloadOptions = {}): Promise<ReloadResult> {
+  if (!nodes.value.some((n) => n.id === id)) {
+    throw new Error("node not found");
+  }
   const conn = connections.get(id);
-  if (!conn || conn.status !== "connected") {
+  const rt = getNodeRuntime(id);
+  if (!conn || conn.status !== "connected" || !rt) {
     throw new Error(t("overview.notConnected"));
   }
-  const rt = ensureRuntime(id);
   const res = await conn.reload(opts);
+  if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) {
+    return res;
+  }
   rt.reloadConfigPath = res.config_path;
   if (res.confirm_timeout_sec > 0) {
     rt.reloadConfirmDeadlineMs = Date.now() + res.confirm_timeout_sec * 1000;
@@ -277,12 +295,18 @@ export async function reloadNode(id: string, opts: ReloadOptions = {}): Promise<
 }
 
 export async function confirmNodeReload(id: string): Promise<ConfirmReloadResult> {
+  if (!nodes.value.some((n) => n.id === id)) {
+    throw new Error("node not found");
+  }
   const conn = connections.get(id);
-  if (!conn || conn.status !== "connected") {
+  const rt = getNodeRuntime(id);
+  if (!conn || conn.status !== "connected" || !rt) {
     throw new Error(t("overview.notConnected"));
   }
-  const rt = ensureRuntime(id);
   const res = await conn.confirmReload();
+  if (connections.get(id) !== conn || getNodeRuntime(id) !== rt) {
+    return res;
+  }
   rt.reloadConfirmDeadlineMs = undefined;
   return res;
 }
@@ -321,7 +345,8 @@ function scheduleHttpRestartRefresh(id: string, expectedConn: NodeConnection): v
       .fetchInfo()
       .then((info) => {
         if (!isCurrent()) return;
-        const rt = ensureRuntime(id);
+        const rt = getNodeRuntime(id);
+        if (!rt) return;
         rt.info = info;
         rt.error = undefined;
       })
@@ -338,6 +363,9 @@ export async function restartNode(
   id: string,
   opts: RestartOptions = {},
 ): Promise<RestartResult> {
+  if (!nodes.value.some((n) => n.id === id)) {
+    throw new Error("node not found");
+  }
   const conn = connections.get(id);
   if (!conn || conn.status !== "connected") {
     throw new Error(t("overview.notConnected"));

@@ -9,16 +9,19 @@ import type { FileSink } from "../src/client/fileSink.ts";
 import {
   buildHttpBase,
   buildWsUrl,
+  type ConfirmReloadResult,
   NodeConnection,
+  type NodeInfo,
   normalizeRemotePath,
   parseLocalEnvCommand,
   parseOctalMode,
   PWD_MARKER,
   PwdStreamFilter,
+  type ReloadResult,
   RemoteExecHandle,
   wrapScriptWithPwdTrap,
 } from "../src/client/nodeConnection.ts";
-import { setLocale } from "../src/i18n/index.ts";
+import { setLocale, t } from "../src/i18n/index.ts";
 import {
   decodeFrameOne,
   encodeFrame,
@@ -93,10 +96,12 @@ import {
   type MqttWebSocketLike,
 } from "../src/proto/mqtt.ts";
 import { computed, toRaw } from "vue";
-import { connections, ensureRuntime } from "../src/stores/nodeState.ts";
+import { connectingPromises, connections, ensureRuntime } from "../src/stores/nodeState.ts";
 import {
   addNode,
   appendSegment,
+  confirmNodeReload,
+  connectNode,
   disconnectNode,
   exportNodesJson,
   findDuplicateNode,
@@ -111,6 +116,8 @@ import {
   previewImportNodesJson,
   pushNodeCommandHistory,
   recordNodeRecentPath,
+  refreshNodeInfo,
+  reloadNode,
   removeNode,
   setNodeEnv,
   updateNode,
