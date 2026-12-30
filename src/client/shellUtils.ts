@@ -162,8 +162,18 @@ function hasUnquotedShellOps(s: string): boolean {
       break;
     } else if (c === "'" || c === '"') {
       quote = c;
-    } else if (c === "\\" && i + 1 < s.length) {
+    } else if (c === "\\") {
+      // Defer trailing unescaped backslash to the remote shell
+      if (i + 1 >= s.length) {
+        return true;
+      }
       i += 1;
+    } else if (
+      c === "~" &&
+      (i === 0 || /\s/.test(s[i - 1]) || s[i - 1] === "=" || s[i - 1] === ":")
+    ) {
+      // Defer unquoted tilde expansion (word start, after '=' or ':') to the remote shell
+      return true;
     } else if (";|&`$<>()".includes(c)) {
       return true;
     }
@@ -251,16 +261,24 @@ export function parseLocalEnvCommand(line: string): LocalEnvCommand | null {
   return null;
 }
 
-function isWindowsDrivePath(p: string): boolean {
-  return /^[A-Za-z]:/.test(p);
+function isWindowsDriveAbs(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p);
+}
+
+function isWindowsDriveBase(p: string): boolean {
+  return /^[A-Za-z]:(?:[\\/]|$)/.test(p);
+}
+
+function isWindowsDriveRelative(p: string): boolean {
+  return /^[A-Za-z]:(?![\\/])/.test(p);
 }
 
 function isWindowsUncPath(p: string): boolean {
-  return p.startsWith("\\\\");
+  return /^\\\\[^\\/]+[\\/][^\\/]+/.test(p);
 }
 
-function normalizePathSegments(rest: string): string[] {
-  const parts = rest.split(/[\\/]+/);
+function normalizePathSegments(rest: string, isWindows: boolean): string[] {
+  const parts = rest.split(isWindows ? /[\\/]+/ : /\/+/);
   const stack: string[] = [];
   for (const part of parts) {
     if (!part || part === ".") continue;
@@ -273,39 +291,48 @@ function normalizePathSegments(rest: string): string[] {
   return stack;
 }
 
+function normalizeRelativeWindowsSegments(rest: string): string[] {
+  const parts = rest.split(/[\\/]+/);
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else {
+        stack.push("..");
+      }
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack;
+}
+
 export function normalizeRemotePath(baseCwd: string, targetPath: string): string {
-  const raw = targetPath.trim();
-  const base = baseCwd.trim();
+  const raw = targetPath;
+  const base = baseCwd;
   if (!raw) return base || "/";
 
-  // Explicit Windows drive path (e.g. C:\Users\a.txt, C:/Users/a.txt, C:\, C:)
-  if (isWindowsDrivePath(raw)) {
+  // Explicit Windows drive absolute path (e.g. C:\Users\a.txt, C:/Users/a.txt)
+  if (isWindowsDriveAbs(raw)) {
     const drive = raw.slice(0, 2);
     const sep = raw.includes("\\") ? "\\" : raw.includes("/") ? "/" : base.includes("\\") ? "\\" : "\\";
     const rest = raw.slice(2);
-    const stack = normalizePathSegments(rest);
+    const stack = normalizePathSegments(rest, true);
     return `${drive}${sep}${stack.join(sep)}`;
   }
 
-  // Windows UNC path (\\server\share\path)
+  // Explicit Windows UNC path (\\server\share\path)
   if (isWindowsUncPath(raw)) {
     const parts = raw.slice(2).split(/[\\/]+/).filter(Boolean);
-    if (parts.length <= 2) {
-      return `\\\\${parts.join("\\")}`;
-    }
     const prefix = `\\\\${parts[0]}\\${parts[1]}`;
-    const stack = normalizePathSegments(parts.slice(2).join("\\"));
+    const stack = normalizePathSegments(parts.slice(2).join("\\"), true);
     return stack.length > 0 ? `${prefix}\\${stack.join("\\")}` : prefix;
   }
 
-  // POSIX absolute path
-  if (raw.startsWith("/")) {
-    const stack = normalizePathSegments(raw);
-    return `/${stack.join("/")}`;
-  }
-
-  // Relative or backslash-rooted path on a Windows baseCwd
-  if (isWindowsDrivePath(base)) {
+  // Relative, drive-relative, or root-relative path on a Windows drive baseCwd
+  if (isWindowsDriveBase(base)) {
     const drive = base.slice(0, 2);
     const sep = raw.includes("\\")
       ? "\\"
@@ -314,25 +341,60 @@ export function normalizeRemotePath(baseCwd: string, targetPath: string): string
         : raw.includes("/") || base.includes("/")
           ? "/"
           : "\\";
-    const combinedRest = raw.startsWith("\\")
-      ? raw
-      : `${base.slice(2).replace(/[\\/]+$/, "")}${sep}${raw}`;
-    const stack = normalizePathSegments(combinedRest);
+
+    if (isWindowsDriveRelative(raw)) {
+      const targetDrive = raw.slice(0, 2);
+      const targetRest = raw.slice(2);
+      if (targetDrive[0].toLowerCase() === drive[0].toLowerCase()) {
+        const baseRest = base.slice(2).replace(/[\\/]+$/, "");
+        const combinedRest = targetRest ? `${baseRest}${sep}${targetRest}` : baseRest;
+        const stack = normalizePathSegments(combinedRest, true);
+        return `${drive}${sep}${stack.join(sep)}`;
+      }
+      // Preserve drive-relative semantics for a different drive whose cwd is unknown
+      const stack = normalizeRelativeWindowsSegments(targetRest);
+      return stack.length > 0 ? `${targetDrive}${stack.join(sep)}` : targetDrive;
+    }
+
+    const combinedRest =
+      raw.startsWith("\\") || raw.startsWith("/")
+        ? raw
+        : `${base.slice(2).replace(/[\\/]+$/, "")}${sep}${raw}`;
+    const stack = normalizePathSegments(combinedRest, true);
     return `${drive}${sep}${stack.join(sep)}`;
   }
 
+  // Relative or root-relative path on a Windows UNC baseCwd
   if (isWindowsUncPath(base)) {
+    if (isWindowsDriveRelative(raw)) {
+      const targetDrive = raw.slice(0, 2);
+      const sep = raw.includes("\\") ? "\\" : raw.includes("/") ? "/" : "\\";
+      const stack = normalizeRelativeWindowsSegments(raw.slice(2));
+      return stack.length > 0 ? `${targetDrive}${stack.join(sep)}` : targetDrive;
+    }
+
     const baseParts = base.slice(2).split(/[\\/]+/).filter(Boolean);
-    const prefix = baseParts.length >= 2 ? `\\\\${baseParts[0]}\\${baseParts[1]}` : "\\\\";
+    const prefix = `\\\\${baseParts[0]}\\${baseParts[1]}`;
     const baseRest = baseParts.slice(2).join("\\");
-    const combinedRest = raw.startsWith("\\") ? raw : baseRest ? `${baseRest}\\${raw}` : raw;
-    const stack = normalizePathSegments(combinedRest);
+    const combinedRest =
+      raw.startsWith("\\") || raw.startsWith("/")
+        ? raw
+        : baseRest
+          ? `${baseRest}\\${raw}`
+          : raw;
+    const stack = normalizePathSegments(combinedRest, true);
     return stack.length > 0 ? `${prefix}\\${stack.join("\\")}` : prefix;
+  }
+
+  // POSIX absolute path (strictly '/' separator; backslashes are literal filename characters)
+  if (raw.startsWith("/")) {
+    const stack = normalizePathSegments(raw, false);
+    return `/${stack.join("/")}`;
   }
 
   // POSIX relative path
   const combined = `${(base || "/").replace(/\/+$/, "")}/${raw}`;
-  const stack = normalizePathSegments(combined);
+  const stack = normalizePathSegments(combined, false);
   return `/${stack.join("/")}`;
 }
 

@@ -798,6 +798,80 @@ async function main(): Promise<void> {
     assert.equal(buildHttpBase("ws://192.168.1.1:8380/v1/ws"), "http://192.168.1.1:8380");
   });
 
+  await test("shellUtils path normalization and local env parsing edge cases", () => {
+    // POSIX filenames with backslashes, colons, and leading/trailing spaces
+    assert.equal(normalizeRemotePath("/tmp", "a\\b.txt"), "/tmp/a\\b.txt");
+    assert.equal(normalizeRemotePath("/tmp", "a\\..\\b"), "/tmp/a\\..\\b");
+    assert.equal(normalizeRemotePath("/tmp", "/var/a\\b.txt"), "/var/a\\b.txt");
+    assert.equal(normalizeRemotePath("/tmp", "a:b.txt"), "/tmp/a:b.txt");
+    assert.equal(normalizeRemotePath("/tmp", "C:foo.txt"), "/tmp/C:foo.txt");
+    assert.equal(normalizeRemotePath("/tmp", " lead.txt"), "/tmp/ lead.txt");
+    assert.equal(normalizeRemotePath("/tmp", "trail.txt "), "/tmp/trail.txt ");
+    assert.equal(normalizeRemotePath("/tmp/dir ", " file.txt "), "/tmp/dir / file.txt ");
+    assert.equal(normalizeRemotePath("/tmp", " "), "/tmp/ ");
+    assert.equal(normalizeRemotePath("/tmp", ""), "/tmp");
+    assert.equal(normalizeRemotePath("", ""), "/");
+    assert.equal(normalizeRemotePath(" ", ""), " ");
+    assert.equal(normalizeRemotePath("/tmp", "\\\\foo"), "/tmp/\\\\foo");
+
+    // Windows drive baseCwd with root-relative, relative, and drive-relative paths
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "/Windows"), "C:\\Windows");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "\\Windows"), "C:\\Windows");
+    assert.equal(normalizeRemotePath("C:/Users/alice", "/Windows"), "C:/Windows");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "C:foo.txt"), "C:\\Users\\alice\\foo.txt");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "c:..\\bob\\f.txt"), "C:\\Users\\bob\\f.txt");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "C:"), "C:\\Users\\alice");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "D:foo.txt"), "D:foo.txt");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "D:a\\..\\b.txt"), "D:b.txt");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "D:..\\b.txt"), "D:..\\b.txt");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "D:"), "D:");
+    assert.equal(normalizeRemotePath("C:\\Users\\alice", "D:\\Work\\..\\App"), "D:\\App");
+    assert.equal(normalizeRemotePath("/tmp", "C:\\Users\\..\\Win"), "C:\\Win");
+
+    // Windows UNC paths
+    assert.equal(normalizeRemotePath("\\\\server\\share\\dir", "/Windows"), "\\\\server\\share\\Windows");
+    assert.equal(normalizeRemotePath("\\\\server\\share\\dir", "\\Windows"), "\\\\server\\share\\Windows");
+    assert.equal(normalizeRemotePath("\\\\server\\share\\dir", ".."), "\\\\server\\share");
+    assert.equal(normalizeRemotePath("\\\\server\\share\\dir", "sub/a.txt"), "\\\\server\\share\\dir\\sub\\a.txt");
+    assert.equal(normalizeRemotePath("\\\\server\\share\\dir", "D:foo.txt"), "D:foo.txt");
+    assert.equal(normalizeRemotePath("/tmp", "\\\\server\\share\\a\\..\\b"), "\\\\server\\share\\b");
+
+    // Local env parser: defer unquoted tilde expansion and trailing unescaped backslash
+    assert.equal(parseLocalEnvCommand("export DIR=~/work"), null);
+    assert.equal(parseLocalEnvCommand("export DIR=~"), null);
+    assert.equal(parseLocalEnvCommand("export DIR=~alice/work"), null);
+    assert.equal(parseLocalEnvCommand("export PATH=/usr/bin:~/bin"), null);
+    assert.equal(parseLocalEnvCommand("export ~/work"), null);
+    assert.equal(parseLocalEnvCommand("export A=1\\"), null);
+    assert.equal(parseLocalEnvCommand("export A=1\\\\\\"), null);
+    assert.equal(parseLocalEnvCommand("export A=1\\   "), null);
+
+    // Local env parser: allow quoted/escaped tilde, mid-word tilde, and escaped backslash
+    assert.deepEqual(parseLocalEnvCommand("export DIR='~/work'"), {
+      kind: "export",
+      pairs: [{ key: "DIR", value: "~/work" }],
+    });
+    assert.deepEqual(parseLocalEnvCommand('export DIR="~/work"'), {
+      kind: "export",
+      pairs: [{ key: "DIR", value: "~/work" }],
+    });
+    assert.deepEqual(parseLocalEnvCommand("export DIR=\\~/work"), {
+      kind: "export",
+      pairs: [{ key: "DIR", value: "~/work" }],
+    });
+    assert.deepEqual(parseLocalEnvCommand("export A=1\\\\"), {
+      kind: "export",
+      pairs: [{ key: "A", value: "1\\" }],
+    });
+    assert.deepEqual(parseLocalEnvCommand("export NAME=foo~bar X=a~1"), {
+      kind: "export",
+      pairs: [
+        { key: "NAME", value: "foo~bar" },
+        { key: "X", value: "a~1" },
+      ],
+    });
+  });
+
   await test("pure-TS HMAC-SHA256, HKDF-SHA256, HTTP signing, record layer & 64-bit ReplayWindow parity with node:crypto", () => {
     const key = "test-secret-key-0123456789-abcdefghijklmnopqrstuvwxyz-long-key-over-64-bytes-check";
     const msg = "opslet-hmac-parity-test";
