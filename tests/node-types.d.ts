@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com>
 
-// Minimal Node.js ambient declarations for typechecking tests/run.ts without @types/node.
+// Minimal Node.js ambient declarations for typechecking tests/*.ts without @types/node.
+
+declare module "node:test" {
+  export function test(name: string, fn: () => void | Promise<void>): void;
+}
 
 declare module "node:assert/strict" {
   interface AssertStrict {
@@ -69,7 +73,3 @@ interface NodeBufferConstructor {
 }
 
 declare const Buffer: NodeBufferConstructor;
-
-declare const process: {
-  exit(code?: number): never;
-};
