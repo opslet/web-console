@@ -118,6 +118,11 @@ import {
   updateSnippet,
   useSnippetStore,
 } from "../src/stores/snippetStore.ts";
+import {
+  dismissToast,
+  showToast,
+  useUiStore,
+} from "../src/stores/uiStore.ts";
 import { computed, toRaw, watch } from "vue";
 import {
   batchRecords,
@@ -7279,6 +7284,194 @@ async function main(): Promise<void> {
       await receiver.drain();
       assert.equal(writeCalls, awaitWriteStart ? 1 : 0);
       assert.equal(closeCalls, 0);
+    }
+  });
+
+  await test("snippetStore importSnippetsData merge prioritizes exact id match over earlier name collision", () => {
+    const { snippets } = useSnippetStore();
+    try {
+      for (const existing of [...snippets.value]) {
+        removeSnippet(existing.id);
+      }
+
+      // Existing list has an earlier entry sharing the incoming name and a later entry matching the exact id
+      importSnippetsData(
+        [
+          { id: "s-first", name: "Deploy", command: "deploy-a", isScript: false },
+          { id: "s-second", name: "Backup", command: "backup-b", isScript: false },
+        ],
+        "replace",
+      );
+
+      const merged = importSnippetsData(
+        [{ id: "s-second", name: "Deploy", command: "deploy-b", isScript: false }],
+        "merge",
+      );
+      assert.equal(merged, 1);
+      assert.equal(snippets.value.length, 2);
+      assert.deepEqual(snippets.value.find((s) => s.id === "s-first"), {
+        id: "s-first",
+        name: "Deploy",
+        command: "deploy-a",
+        isScript: false,
+      });
+      assert.deepEqual(snippets.value.find((s) => s.id === "s-second"), {
+        id: "s-second",
+        name: "Deploy",
+        command: "deploy-b",
+        isScript: false,
+      });
+
+      // Swapping names across two existing ids in a single merge payload updates each id accurately
+      importSnippetsData(
+        [
+          { id: "id-1", name: "Alpha", command: "a1", isScript: false },
+          { id: "id-2", name: "Beta", command: "b1", isScript: false },
+        ],
+        "replace",
+      );
+      const swapped = importSnippetsData(
+        [
+          { id: "id-2", name: "Alpha", command: "b2", isScript: false },
+          { id: "id-1", name: "Beta", command: "a2", isScript: false },
+        ],
+        "merge",
+      );
+      assert.equal(swapped, 2);
+      assert.equal(snippets.value.length, 2);
+      assert.deepEqual(snippets.value.find((s) => s.id === "id-1"), {
+        id: "id-1",
+        name: "Beta",
+        command: "a2",
+        isScript: false,
+      });
+      assert.deepEqual(snippets.value.find((s) => s.id === "id-2"), {
+        id: "id-2",
+        name: "Alpha",
+        command: "b2",
+        isScript: false,
+      });
+
+      // Blank/missing id still falls back to matching by name
+      const byName = importSnippetsData(
+        [{ id: "   ", name: "Alpha", command: "b3", isScript: false }],
+        "merge",
+      );
+      assert.equal(byName, 1);
+      assert.equal(snippets.value.length, 2);
+      assert.equal(snippets.value.find((s) => s.id === "id-2")?.command, "b3");
+    } finally {
+      for (const existing of [...snippets.value]) {
+        removeSnippet(existing.id);
+      }
+    }
+  });
+
+  await test("uiStore showToast and dismissToast clean up timers on early dismiss, eviction, expiry, and non-positive duration", () => {
+    const { toasts } = useUiStore();
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+
+    const activeTimers = new Map<number, { fn: () => void; delay: number }>();
+    const clearedTimerIds: number[] = [];
+    let nextHandle = 1;
+
+    globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+      const handle = nextHandle++;
+      activeTimers.set(handle, { fn, delay: Number(delay ?? 0) });
+      return handle as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      const handle = id as unknown as number;
+      if (activeTimers.delete(handle)) {
+        clearedTimerIds.push(handle);
+      }
+    }) as typeof clearTimeout;
+
+    try {
+      for (const item of [...toasts.value]) {
+        dismissToast(item.id);
+      }
+      clearedTimerIds.length = 0;
+
+      // 1) Early dismiss cancels the pending timer
+      showToast("early", "info", 5000);
+      assert.equal(toasts.value.length, 1);
+      assert.equal(activeTimers.size, 1);
+      const earlyId = toasts.value[0]!.id;
+      const earlyHandle = [...activeTimers.keys()][0]!;
+      dismissToast(earlyId);
+      assert.equal(toasts.value.length, 0);
+      assert.equal(activeTimers.size, 0);
+      assert.deepEqual(clearedTimerIds, [earlyHandle]);
+      // Repeated dismiss is a no-op
+      dismissToast(earlyId);
+      assert.equal(clearedTimerIds.length, 1);
+
+      // 2) Natural expiry removes toast and clears map entry without redundant clearTimeout
+      clearedTimerIds.length = 0;
+      showToast("auto", "success", 1200);
+      assert.equal(toasts.value.length, 1);
+      assert.equal(activeTimers.size, 1);
+      const [autoHandle, autoEntry] = [...activeTimers.entries()][0]!;
+      assert.equal(autoEntry.delay, 1200);
+      activeTimers.delete(autoHandle);
+      autoEntry.fn();
+      assert.equal(toasts.value.length, 0);
+      assert.equal(activeTimers.size, 0);
+      assert.deepEqual(clearedTimerIds, []);
+
+      // 3) Eviction beyond 5 toasts clears timers of evicted items
+      clearedTimerIds.length = 0;
+      const handlesByMsg = new Map<string, number>();
+      for (let i = 1; i <= 7; i += 1) {
+        const before = new Set(activeTimers.keys());
+        showToast(`msg-${i}`, "info", 10000);
+        const added = [...activeTimers.keys()].find((k) => !before.has(k));
+        assert.ok(added !== undefined);
+        handlesByMsg.set(`msg-${i}`, added);
+      }
+      assert.deepEqual(
+        toasts.value.map((item) => item.message),
+        ["msg-3", "msg-4", "msg-5", "msg-6", "msg-7"],
+      );
+      assert.equal(activeTimers.size, 5);
+      assert.deepEqual(clearedTimerIds, [
+        handlesByMsg.get("msg-1")!,
+        handlesByMsg.get("msg-2")!,
+      ]);
+
+      // 4) Non-positive or non-finite durationMs skips scheduling a timer while still evicting old items
+      clearedTimerIds.length = 0;
+      showToast("sticky-zero", "warn", 0);
+      showToast("sticky-neg", "warn", -50);
+      showToast("sticky-inf", "warn", Number.POSITIVE_INFINITY);
+      showToast("sticky-nan", "warn", Number.NaN);
+      assert.deepEqual(
+        toasts.value.map((item) => item.message),
+        ["msg-7", "sticky-zero", "sticky-neg", "sticky-inf", "sticky-nan"],
+      );
+      assert.equal(activeTimers.size, 1);
+      assert.equal(activeTimers.has(handlesByMsg.get("msg-7")!), true);
+      assert.deepEqual(clearedTimerIds, [
+        handlesByMsg.get("msg-3")!,
+        handlesByMsg.get("msg-4")!,
+        handlesByMsg.get("msg-5")!,
+        handlesByMsg.get("msg-6")!,
+      ]);
+
+      // Dismiss remaining toasts and confirm zero dangling timers
+      for (const item of [...toasts.value]) {
+        dismissToast(item.id);
+      }
+      assert.equal(toasts.value.length, 0);
+      assert.equal(activeTimers.size, 0);
+    } finally {
+      for (const item of [...toasts.value]) {
+        dismissToast(item.id);
+      }
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
     }
   });
 

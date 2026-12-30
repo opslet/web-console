@@ -65,6 +65,7 @@ export interface TokenPromptState {
 
 let nextToastId = 1;
 const toasts = ref<ToastItem[]>([]);
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const confirmState = ref<ConfirmState | null>(null);
 const tokenPromptState = ref<TokenPromptState | null>(null);
 const sidebarCollapsed = ref(false);
@@ -119,6 +120,14 @@ export function pushEscapeHandler(handler: () => void): () => void {
   };
 }
 
+function clearToastTimer(id: number): void {
+  const timer = toastTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    toastTimers.delete(id);
+  }
+}
+
 export function showToast(
   message: string,
   kind: ToastItem["kind"] = "info",
@@ -126,15 +135,23 @@ export function showToast(
 ): void {
   const id = nextToastId++;
   toasts.value.push({ id, kind, message });
-  if (toasts.value.length > 5) {
-    toasts.value.shift();
+  while (toasts.value.length > 5) {
+    const evicted = toasts.value.shift();
+    if (evicted) {
+      clearToastTimer(evicted.id);
+    }
   }
-  setTimeout(() => {
-    dismissToast(id);
-  }, durationMs);
+  if (Number.isFinite(durationMs) && durationMs > 0) {
+    const timer = setTimeout(() => {
+      toastTimers.delete(id);
+      dismissToast(id);
+    }, durationMs);
+    toastTimers.set(id, timer);
+  }
 }
 
 export function dismissToast(id: number): void {
+  clearToastTimer(id);
   const idx = toasts.value.findIndex((t) => t.id === id);
   if (idx !== -1) {
     toasts.value.splice(idx, 1);

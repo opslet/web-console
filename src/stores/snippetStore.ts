@@ -165,7 +165,9 @@ export function importSnippetsData(
   }
   let count = 0;
   for (const item of incoming) {
-    const existing = snippets.value.find((s) => s.id === item.id || s.name === item.name);
+    const existing =
+      snippets.value.find((s) => s.id === item.id) ??
+      snippets.value.find((s) => s.name === item.name);
     if (existing) {
       existing.name = item.name;
       existing.command = item.command;
