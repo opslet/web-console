@@ -384,6 +384,7 @@ export const en = {
   "snippets.modalTitle": "Snippets",
   "snippets.namePlaceholder": "Name, e.g. Disk & Load",
   "snippets.isScript": "Script",
+  "snippets.multilineScriptHint": "Multi-line commands always run in Script mode",
   "snippets.cmdPlaceholder": "Command or script...",
   "snippets.cancelEdit": "Cancel",
   "snippets.saveChanges": "Save",

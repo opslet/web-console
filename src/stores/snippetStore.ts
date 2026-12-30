@@ -14,6 +14,14 @@ export interface CommandSnippet {
   isScript: boolean;
 }
 
+export function hasLineBreak(text: string): boolean {
+  return /[\r\n]/.test(text);
+}
+
+export function resolveSnippetIsScript(command: string, isScript: boolean): boolean {
+  return Boolean(isScript) || hasLineBreak(command);
+}
+
 function generateSnippetId(): string {
   const g = globalThis as { crypto?: { randomUUID?: () => string } };
   if (g.crypto && typeof g.crypto.randomUUID === "function") {
@@ -22,11 +30,8 @@ function generateSnippetId(): string {
   return `snip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function safeLoadSnippets(): CommandSnippet[] {
-  if (typeof localStorage === "undefined") return [];
+export function parseStoredSnippets(raw: string): CommandSnippet[] {
   try {
-    const raw = localStorage.getItem(SNIPPETS_STORAGE_KEY);
-    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const seen = new Set<string>();
@@ -46,11 +51,22 @@ function safeLoadSnippets(): CommandSnippet[] {
         id,
         name: name.slice(0, 128),
         command,
-        isScript: Boolean(o.isScript),
+        isScript: resolveSnippetIsScript(command, Boolean(o.isScript)),
       });
       if (out.length >= MAX_SNIPPETS) break;
     }
     return out;
+  } catch {
+    return [];
+  }
+}
+
+function safeLoadSnippets(): CommandSnippet[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(SNIPPETS_STORAGE_KEY);
+    if (!raw) return [];
+    return parseStoredSnippets(raw);
   } catch {
     return [];
   }
@@ -78,7 +94,7 @@ export function addSnippet(input: Omit<CommandSnippet, "id">): CommandSnippet {
     id: generateSnippetId(),
     name: name.slice(0, 128),
     command: input.command,
-    isScript: Boolean(input.isScript),
+    isScript: resolveSnippetIsScript(input.command, input.isScript),
   };
   snippets.value.push(item);
   safeSaveSnippets(snippets.value);
@@ -88,18 +104,22 @@ export function addSnippet(input: Omit<CommandSnippet, "id">): CommandSnippet {
 export function updateSnippet(id: string, patch: Partial<Omit<CommandSnippet, "id">>): void {
   const target = snippets.value.find((s) => s.id === id);
   if (!target) return;
+  let nextName = target.name;
   if (patch.name !== undefined) {
     const trimmed = patch.name.trim();
     if (!trimmed) throw new Error(t("snippets.errNameEmpty"));
-    target.name = trimmed.slice(0, 128);
+    nextName = trimmed.slice(0, 128);
   }
+  let nextCommand = target.command;
   if (patch.command !== undefined) {
     if (!patch.command.trim()) throw new Error(t("snippets.errCmdEmpty"));
-    target.command = patch.command;
+    nextCommand = patch.command;
   }
-  if (patch.isScript !== undefined) {
-    target.isScript = Boolean(patch.isScript);
-  }
+  const requestedIsScript =
+    patch.isScript !== undefined ? Boolean(patch.isScript) : target.isScript;
+  target.name = nextName;
+  target.command = nextCommand;
+  target.isScript = resolveSnippetIsScript(nextCommand, requestedIsScript);
   safeSaveSnippets(snippets.value);
 }
 
@@ -135,7 +155,7 @@ export function importSnippetsData(
       id,
       name: name.slice(0, 128),
       command: o.command,
-      isScript: Boolean(o.isScript),
+      isScript: resolveSnippetIsScript(o.command, Boolean(o.isScript)),
     });
   }
   if (mode === "replace") {

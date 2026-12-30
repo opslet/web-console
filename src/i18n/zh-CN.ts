@@ -386,6 +386,7 @@ export const zhCN: Record<MessageKey, string> = {
   "snippets.modalTitle": "快捷指令",
   "snippets.namePlaceholder": "名称，如：查看磁盘与负载",
   "snippets.isScript": "脚本",
+  "snippets.multilineScriptHint": "多行命令始终以脚本模式执行",
   "snippets.cmdPlaceholder": "命令或脚本内容...",
   "snippets.cancelEdit": "取消编辑",
   "snippets.saveChanges": "保存",

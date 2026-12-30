@@ -19,7 +19,11 @@ import {
   unsetNodeEnv,
   useNodeStore,
 } from "../stores/nodeStore.ts";
-import type { CommandSnippet } from "../stores/snippetStore.ts";
+import {
+  type CommandSnippet,
+  hasLineBreak,
+  resolveSnippetIsScript,
+} from "../stores/snippetStore.ts";
 import { copyToClipboard, showToast, useUiStore } from "../stores/uiStore.ts";
 import { parseAnsiText, stripAnsi } from "../utils/ansi.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
@@ -329,16 +333,16 @@ function handleSingleKeydown(ev: KeyboardEvent): void {
 }
 
 function handleFillSnippet(s: CommandSnippet): void {
-  scriptMode.value = s.isScript;
+  scriptMode.value = resolveSnippetIsScript(s.command, s.isScript);
   cmdInput.value = s.command;
 }
 
 function handleRunSnippet(s: CommandSnippet): void {
-  void runSource(s.command, s.isScript);
+  void runSource(s.command, resolveSnippetIsScript(s.command, s.isScript));
 }
 
 function fillFromHistory(cmd: string): void {
-  scriptMode.value = cmd.includes("\n");
+  scriptMode.value = hasLineBreak(cmd);
   cmdInput.value = cmd;
   showHistoryPanel.value = false;
 }

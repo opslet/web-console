@@ -108,6 +108,16 @@ import {
   MqttWsClient,
   type MqttWebSocketLike,
 } from "../src/proto/mqtt.ts";
+import {
+  addSnippet,
+  hasLineBreak,
+  importSnippetsData,
+  parseStoredSnippets,
+  removeSnippet,
+  resolveSnippetIsScript,
+  updateSnippet,
+  useSnippetStore,
+} from "../src/stores/snippetStore.ts";
 import { computed, toRaw, watch } from "vue";
 import {
   batchRecords,

@@ -14,7 +14,10 @@ import {
   setCheckedNodes,
   useNodeStore,
 } from "../stores/nodeStore.ts";
-import type { CommandSnippet } from "../stores/snippetStore.ts";
+import {
+  type CommandSnippet,
+  resolveSnippetIsScript,
+} from "../stores/snippetStore.ts";
 import { copyToClipboard, showToast } from "../stores/uiStore.ts";
 import { parseAnsiText, stripAnsi } from "../utils/ansi.ts";
 import { triggerBlobDownload } from "../utils/download.ts";
@@ -230,14 +233,15 @@ async function submitBatchExec(): Promise<void> {
 }
 
 function handleFillSnippet(s: CommandSnippet): void {
-  batchScriptMode.value = s.isScript;
+  batchScriptMode.value = resolveSnippetIsScript(s.command, s.isScript);
   batchInput.value = s.command;
 }
 
 function handleRunSnippet(s: CommandSnippet): void {
-  batchScriptMode.value = s.isScript;
+  const isScript = resolveSnippetIsScript(s.command, s.isScript);
+  batchScriptMode.value = isScript;
   batchInput.value = s.command;
-  void runBatchSource(s.command, s.isScript);
+  void runBatchSource(s.command, isScript);
 }
 
 async function handleCancelBatch(batchId?: string | null): Promise<void> {

@@ -2,12 +2,14 @@
 <!-- Copyright (C) 2026 ZhangTianJie <ztj1993@gmail.com> -->
 
 <script setup lang="ts">
-import { onBeforeUnmount, onDeactivated, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
 import { useI18n } from "../i18n/index.ts";
 import {
   addSnippet,
   type CommandSnippet,
+  hasLineBreak,
   removeSnippet,
+  resolveSnippetIsScript,
   updateSnippet,
   useSnippetStore,
 } from "../stores/snippetStore.ts";
@@ -32,12 +34,29 @@ const formName = ref("");
 const formCommand = ref("");
 const formIsScript = ref(false);
 const formError = ref("");
+const formHasLineBreak = computed(() => hasLineBreak(formCommand.value));
+// Track whether Script mode was enabled automatically due to line breaks so
+// deleting the line break can cleanly revert it unless the user chose Script manually.
+let autoEnabledScript = false;
+
+watch(formCommand, (val) => {
+  if (hasLineBreak(val)) {
+    if (!formIsScript.value) {
+      formIsScript.value = true;
+      autoEnabledScript = true;
+    }
+  } else if (autoEnabledScript) {
+    formIsScript.value = false;
+    autoEnabledScript = false;
+  }
+});
 
 function resetForm(): void {
   editingId.value = null;
   formName.value = "";
   formCommand.value = "";
   formIsScript.value = false;
+  autoEnabledScript = false;
   formError.value = "";
 }
 
@@ -55,25 +74,27 @@ function startEdit(s: CommandSnippet): void {
   editingId.value = s.id;
   formName.value = s.name;
   formCommand.value = s.command;
-  formIsScript.value = s.isScript;
+  formIsScript.value = resolveSnippetIsScript(s.command, s.isScript);
+  autoEnabledScript = false;
   formError.value = "";
 }
 
 function submitForm(): void {
   formError.value = "";
+  const isScript = resolveSnippetIsScript(formCommand.value, formIsScript.value);
   try {
     if (editingId.value) {
       updateSnippet(editingId.value, {
         name: formName.value,
         command: formCommand.value,
-        isScript: formIsScript.value,
+        isScript,
       });
       showToast(t("snippets.updatedToast"), "success");
     } else {
       addSnippet({
         name: formName.value,
         command: formCommand.value,
-        isScript: formIsScript.value,
+        isScript,
       });
       showToast(t("snippets.addedToast"), "success");
     }
@@ -164,8 +185,12 @@ onBeforeUnmount(detachEscape);
               class="input"
               :placeholder="t('snippets.namePlaceholder')"
             />
-            <label class="checkbox-label" style="white-space: nowrap">
-              <input v-model="formIsScript" type="checkbox" />
+            <label
+              class="checkbox-label"
+              style="white-space: nowrap"
+              :title="formHasLineBreak ? t('snippets.multilineScriptHint') : undefined"
+            >
+              <input v-model="formIsScript" type="checkbox" :disabled="formHasLineBreak" />
               <span>{{ t("snippets.isScript") }}</span>
             </label>
           </div>
